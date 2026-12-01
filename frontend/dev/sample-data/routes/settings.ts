@@ -202,7 +202,7 @@ const SECRETS = [
   { name: 'oracle-erp-db', label: 'Oracle ERP database', description: 'Read-only database user for Oracle ERP.', keys: ['username', 'password'], managed_by: null, exists: true, modifiedMin: DAY * 64 },
   { name: 'sap-odata', label: 'SAP OData', description: 'Technical user for SAP OData services.', keys: ['username', 'password'], managed_by: null, exists: true, modifiedMin: DAY * 64 },
   { name: 'gdrive-oauth', label: 'Google Drive OAuth', description: 'OAuth client for the Google Drive connector.', keys: ['client_id', 'client_secret', 'refresh_token'], managed_by: 'google-drive-connector', exists: true, modifiedMin: DAY * 9 },
-  { name: 'llm-provider', label: 'Model provider', description: 'API key for the language model used by the Copilot.', keys: ['api_key'], managed_by: null, exists: true, modifiedMin: DAY * 3 },
+  { name: 'llm-provider', label: 'TokenPlus API key', description: 'TokenPlus sk-… key for Copilot and Knowledge Processor.', keys: ['api_key', 'base_url', 'chat_model'], managed_by: null, exists: true, modifiedMin: DAY * 3 },
   { name: 'social-listening-api', label: 'Social listening API', description: 'API key for the social listening provider.', keys: ['api_key', 'workspace_id'], managed_by: null, exists: false, modifiedMin: 0 },
   { name: 'smtp-relay', label: 'Email relay', description: 'Credentials for sending notifications.', keys: ['host', 'username', 'password'], managed_by: null, exists: true, modifiedMin: DAY * 120 },
 ].map(({ modifiedMin, ...s }) => ({ ...s, last_modified: s.exists ? ago(modifiedMin) : null }));

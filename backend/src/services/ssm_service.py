@@ -438,14 +438,14 @@ SECRETS_SCHEMA = {
         "managed_by": None  # Managed directly
     },
     "llm-provider": {
-        "label": "TokenPlus / LLM API",
-        "description": "API key, base URL, and default chat model for Copilot and Knowledge Processor",
+        "label": "TokenPlus API key",
+        "description": "TokenPlus sk-… key plus optional base URL and default chat model (Settings → Language model)",
         "keys": ["api_key", "base_url", "chat_model"],
         "managed_by": None,
     },
     "openai": {
-        "label": "OpenAI (legacy)",
-        "description": "Deprecated — prefer Model provider. OpenAI API key for AI analysis",
+        "label": "TokenPlus API key (legacy name)",
+        "description": "Same credential stored as OPENAI_API_KEY; kept for older configs. Prefer TokenPlus API key above.",
         "keys": ["OPENAI_API_KEY", "api_key"],
         "managed_by": None
     },
