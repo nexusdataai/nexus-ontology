@@ -602,9 +602,12 @@ async def list_llm_models(_: bool = Depends(require_admin)):
     """
     try:
         from src.services.control_plane.llm_settings import (
+            TOKENPLUS_GATEWAY_PROVIDER_LABELS,
+            gateway_models_by_provider,
             get_chat_model,
             get_llm_provider,
             list_tokenplus_models_sync,
+            tokenplus_model_provider,
         )
 
         models = list_tokenplus_models_sync()
@@ -612,6 +615,9 @@ async def list_llm_models(_: bool = Depends(require_admin)):
             "provider": get_llm_provider(),
             "selected_model": get_chat_model(),
             "models": models,
+            "gateway_providers": TOKENPLUS_GATEWAY_PROVIDER_LABELS,
+            "models_by_provider": gateway_models_by_provider(models),
+            "selected_gateway_provider": tokenplus_model_provider(get_chat_model()),
         }
     except Exception as e:
         logger.error(f"Failed to list LLM models: {e}")

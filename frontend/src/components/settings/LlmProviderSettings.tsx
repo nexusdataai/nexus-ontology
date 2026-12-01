@@ -18,6 +18,12 @@ import { Field, InlineError, StatusPill } from '@/components/ds/kit';
 import { cn } from '@/lib/utils';
 import { ApiError } from '@/services/apiClient';
 import { ssmConfigService } from '@/services/ssmConfigService';
+import {
+  FALLBACK_GATEWAY_MODELS_BY_PROVIDER,
+  GATEWAY_PROVIDERS,
+  type GatewayProvider,
+  inferGatewayProvider,
+} from '@/components/settings/llmModelProviders';
 
 function formatSettingsError(err: unknown, fallback: string): string {
   if (err instanceof ApiError) return err.message;
@@ -36,18 +42,10 @@ const DIRECT_VENDORS: { id: DirectVendor; label: string; modelHint: string }[] =
 
 /** Matches backend DIRECT_VENDOR_MODEL_SUGGESTIONS / TokenPlus common chat models. */
 const FALLBACK_DIRECT_MODELS: Record<DirectVendor, string[]> = {
-  openai: ['gpt-4o-mini', 'gpt-4o', 'gpt-5-mini', 'o3'],
+  openai: ['gpt-4o-mini', 'gpt-4o', 'gpt-5-mini', 'gpt-5.6-luna', 'o3'],
   anthropic: ['claude-sonnet-4-6', 'claude-sonnet-4-5', 'claude-haiku-4-5', 'claude-opus-4-6'],
   google: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.5-flash-lite', 'gemini-3.5-flash'],
 };
-
-const FALLBACK_GATEWAY_MODELS = [
-  'gpt-4o-mini',
-  'gpt-4o',
-  'claude-sonnet-4-6',
-  'gemini-2.5-flash',
-  'deepseek-v4-flash',
-];
 
 const LlmProviderSettings: React.FC = () => {
   const [loading, setLoading] = useState(true);
@@ -58,6 +56,8 @@ const LlmProviderSettings: React.FC = () => {
   const [testResult, setTestResult] = useState<string | null>(null);
 
   const [connectionMode, setConnectionMode] = useState<ConnectionMode>('gateway');
+  const [gatewayProvider, setGatewayProvider] = useState<GatewayProvider>('openai');
+  const [modelsByProvider, setModelsByProvider] = useState<Partial<Record<GatewayProvider, string[]>>>({});
   const [directVendor, setDirectVendor] = useState<DirectVendor>('openai');
   const [gatewayApiKey, setGatewayApiKey] = useState('');
   const [directApiKey, setDirectApiKey] = useState('');
@@ -100,11 +100,14 @@ const LlmProviderSettings: React.FC = () => {
         setDirectModelSuggestions((prev) => ({ ...prev, ...cfg.model_suggestions!.direct! }));
       }
       const mode = (cfg.connection_mode as ConnectionMode) || 'gateway';
-      setChatModel(
+      const loadedChat =
         mode === 'direct'
           ? cfg.direct_chat_models?.[cfg.direct_vendor] || cfg.chat_model || 'gpt-4o-mini'
-          : cfg.chat_model || 'gpt-4o-mini',
-      );
+          : cfg.chat_model || 'gpt-4o-mini';
+      setChatModel(loadedChat);
+      if (mode === 'gateway') {
+        setGatewayProvider(inferGatewayProvider(loadedChat));
+      }
       setEmbeddingModel(cfg.embedding_model || 'text-embedding-3-small');
       setBaseUrl(cfg.base_url || 'https://tokenplus.net/v1');
 
@@ -120,6 +123,13 @@ const LlmProviderSettings: React.FC = () => {
       if ((cfg.connection_mode || 'gateway') === 'gateway') {
         const modelList = await ssmConfigService.getLlmModels().catch(() => null);
         if (modelList?.models?.length) setModels(modelList.models);
+        if (modelList?.models_by_provider) {
+          setModelsByProvider(modelList.models_by_provider as Partial<Record<GatewayProvider, string[]>>);
+        }
+        if (modelList?.selected_gateway_provider) {
+          const p = modelList.selected_gateway_provider as GatewayProvider;
+          if (GATEWAY_PROVIDERS.some((g) => g.id === p)) setGatewayProvider(p);
+        }
       }
     } catch (err) {
       console.error(err);
@@ -142,6 +152,9 @@ const LlmProviderSettings: React.FC = () => {
     try {
       const res = await ssmConfigService.getLlmModels();
       setModels(res.models ?? []);
+      if (res.models_by_provider) {
+        setModelsByProvider(res.models_by_provider as Partial<Record<GatewayProvider, string[]>>);
+      }
     } catch {
       setError('Save your TokenPlus key first, then refresh models.');
     }
@@ -207,13 +220,22 @@ const LlmProviderSettings: React.FC = () => {
     }
   };
 
+  const gatewayModelOptions = [
+    ...new Set(
+      [
+        chatModel,
+        ...(FALLBACK_GATEWAY_MODELS_BY_PROVIDER[gatewayProvider] ?? []),
+        ...(modelsByProvider[gatewayProvider] ?? []),
+        ...models
+          .map((m) => m.id)
+          .filter((id) => inferGatewayProvider(id) === gatewayProvider),
+      ].filter(Boolean),
+    ),
+  ];
+
   const modelOptions =
     connectionMode === 'gateway'
-      ? [
-          ...new Set(
-            [chatModel, ...FALLBACK_GATEWAY_MODELS, ...models.map((m) => m.id)].filter(Boolean),
-          ),
-        ]
+      ? gatewayModelOptions
       : [
           ...new Set([
             chatModel,
@@ -228,6 +250,20 @@ const LlmProviderSettings: React.FC = () => {
     setDirectVendor(v);
     setChatModel(directModelsByVendor[v] || DIRECT_VENDORS.find((d) => d.id === v)?.modelHint || chatModel);
     setDirectApiKey('');
+  };
+
+  const onGatewayProviderChange = (v: GatewayProvider) => {
+    setGatewayProvider(v);
+    const opts = [
+      ...new Set([
+        ...(FALLBACK_GATEWAY_MODELS_BY_PROVIDER[v] ?? []),
+        ...(modelsByProvider[v] ?? []),
+        ...models.map((m) => m.id).filter((id) => inferGatewayProvider(id) === v),
+      ]),
+    ];
+    if (!opts.includes(chatModel)) {
+      setChatModel(opts[0] ?? FALLBACK_GATEWAY_MODELS_BY_PROVIDER[v]?.[0] ?? chatModel);
+    }
   };
 
   return (
@@ -286,15 +322,29 @@ const LlmProviderSettings: React.FC = () => {
               <Field label="Base URL">
                 <Input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} className="font-mono text-sm" />
               </Field>
+              <Field label="Model provider" hint="Vendor family on the TokenPlus gateway">
+                <Select value={gatewayProvider} onValueChange={(v) => onGatewayProviderChange(v as GatewayProvider)}>
+                  <SelectTrigger className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {GATEWAY_PROVIDERS.map((p) => (
+                      <SelectItem key={p.id} value={p.id}>
+                        {p.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
               <Field label="Chat model">
                 <div className="flex gap-2">
                   <Select value={chatModel} onValueChange={setChatModel}>
-                    <SelectTrigger className="min-w-0 flex-1">
+                    <SelectTrigger className="min-w-0 flex-1 font-mono text-sm">
                       <SelectValue placeholder="Select model" />
                     </SelectTrigger>
                     <SelectContent>
-                      {modelOptions.map((id) => (
-                        <SelectItem key={id} value={id}>
+                      {gatewayModelOptions.map((id) => (
+                        <SelectItem key={id} value={id} className="font-mono text-sm">
                           {models.find((m) => m.id === id)?.name ?? id}
                         </SelectItem>
                       ))}
@@ -307,7 +357,10 @@ const LlmProviderSettings: React.FC = () => {
                 <Input
                   className="mt-2 font-mono text-sm"
                   value={chatModel}
-                  onChange={(e) => setChatModel(e.target.value)}
+                  onChange={(e) => {
+                    setChatModel(e.target.value);
+                    setGatewayProvider(inferGatewayProvider(e.target.value));
+                  }}
                   placeholder="Or type a model id"
                 />
               </Field>

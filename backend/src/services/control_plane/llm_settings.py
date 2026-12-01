@@ -63,6 +63,7 @@ TOKENPLUS_MODEL_SUGGESTIONS: List[str] = [
     "gpt-5-mini",
     "gpt-5.4-mini",
     "gpt-5.5",
+    "gpt-5.6-luna",
     "o3",
     "o4-mini-deep-research",
     # Anthropic
@@ -84,8 +85,15 @@ TOKENPLUS_MODEL_SUGGESTIONS: List[str] = [
     "deepseek-v4-pro",
 ]
 
+TOKENPLUS_GATEWAY_PROVIDER_LABELS: Dict[str, str] = {
+    "openai": "OpenAI",
+    "anthropic": "Anthropic",
+    "google": "Google Gemini",
+    "deepseek": "DeepSeek",
+}
+
 DIRECT_VENDOR_MODEL_SUGGESTIONS: Dict[str, List[str]] = {
-    "openai": ["gpt-4o-mini", "gpt-4o", "gpt-5-mini", "o3"],
+    "openai": ["gpt-4o-mini", "gpt-4o", "gpt-5-mini", "gpt-5.6-luna", "o3"],
     "anthropic": [
         "claude-sonnet-4-6",
         "claude-sonnet-4-5",
@@ -108,6 +116,37 @@ _TOKENPLUS_MODEL_VENDOR = re.compile(
     r"^(?:gpt-|o[34]|claude-(?:sonnet|opus|haiku)-|gemini-|deepseek-v)",
     re.IGNORECASE,
 )
+
+
+def tokenplus_model_provider(model_id: str) -> str:
+    """Map a TokenPlus model id to a UI provider bucket."""
+    mid = str(model_id or "").strip().lower()
+    if not mid:
+        return "other"
+    if mid.startswith("gpt-") or re.match(r"^o\d", mid):
+        return "openai"
+    if mid.startswith("claude-"):
+        return "anthropic"
+    if mid.startswith("gemini-"):
+        return "google"
+    if mid.startswith("deepseek"):
+        return "deepseek"
+    return "other"
+
+
+def gateway_models_by_provider(models: List[Dict[str, str]]) -> Dict[str, List[str]]:
+    """Group TokenPlus catalog ids by provider for Settings → Language model."""
+    buckets: Dict[str, List[str]] = {key: [] for key in TOKENPLUS_GATEWAY_PROVIDER_LABELS}
+    buckets["other"] = []
+    for item in models:
+        mid = str(item.get("id") or "").strip()
+        if not mid:
+            continue
+        prov = tokenplus_model_provider(mid)
+        if prov not in buckets:
+            prov = "other"
+        buckets[prov].append(mid)
+    return {key: ids for key, ids in buckets.items() if ids}
 
 
 def prioritize_tokenplus_models(models: List[Dict[str, str]]) -> List[Dict[str, str]]:

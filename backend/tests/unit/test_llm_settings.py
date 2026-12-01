@@ -6,6 +6,7 @@ from src.services.control_plane.llm_settings import (
     get_llm_base_url,
     normalize_openai_base_url,
     prioritize_tokenplus_models,
+    tokenplus_model_provider,
 )
 
 
@@ -31,6 +32,13 @@ def test_tokenplus_suggestions_include_main_vendors():
     assert "gpt-4o-mini" in TOKENPLUS_MODEL_SUGGESTIONS
     assert "claude-sonnet" in joined
     assert any(m.startswith("gemini-") for m in TOKENPLUS_MODEL_SUGGESTIONS)
+
+
+def test_tokenplus_model_provider_buckets():
+    assert tokenplus_model_provider("gpt-5.6-luna") == "openai"
+    assert tokenplus_model_provider("claude-sonnet-4-6") == "anthropic"
+    assert tokenplus_model_provider("gemini-2.5-flash") == "google"
+    assert tokenplus_model_provider("deepseek-v4-flash") == "deepseek"
 
 
 def test_prioritize_tokenplus_models_pins_curated_first():

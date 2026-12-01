@@ -248,6 +248,9 @@ export interface LlmModelsResponse {
   provider: string;
   selected_model: string;
   models: LlmModelOption[];
+  gateway_providers?: Record<string, string>;
+  models_by_provider?: Record<string, string[]>;
+  selected_gateway_provider?: string;
 }
 
 export async function getLlmModels(): Promise<LlmModelsResponse> {
