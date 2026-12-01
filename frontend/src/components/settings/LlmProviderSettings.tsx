@@ -63,7 +63,6 @@ const LlmProviderSettings: React.FC = () => {
   const [directApiKey, setDirectApiKey] = useState('');
   const [baseUrl, setBaseUrl] = useState('https://tokenplus.net/v1');
   const [chatModel, setChatModel] = useState('gpt-4o-mini');
-  const [embeddingModel, setEmbeddingModel] = useState('text-embedding-3-small');
   const [keyConfigured, setKeyConfigured] = useState(false);
   const [directKeys, setDirectKeys] = useState<Record<DirectVendor, boolean>>({
     openai: false,
@@ -108,7 +107,6 @@ const LlmProviderSettings: React.FC = () => {
       if (mode === 'gateway') {
         setGatewayProvider(inferGatewayProvider(loadedChat));
       }
-      setEmbeddingModel(cfg.embedding_model || 'text-embedding-3-small');
       setBaseUrl(cfg.base_url || 'https://tokenplus.net/v1');
 
       if (llmParams?.parameters) {
@@ -117,7 +115,6 @@ const LlmProviderSettings: React.FC = () => {
         if (p['direct-vendor']?.value) setDirectVendor(p['direct-vendor'].value as DirectVendor);
         if (p['chat-model']?.value) setChatModel(p['chat-model'].value);
         if (p['base-url']?.value) setBaseUrl(p['base-url'].value);
-        if (p['embedding-model']?.value) setEmbeddingModel(p['embedding-model'].value);
       }
 
       if ((cfg.connection_mode || 'gateway') === 'gateway') {
@@ -173,7 +170,6 @@ const LlmProviderSettings: React.FC = () => {
         ssmConfigService.updateParameter('llm', 'direct-vendor', directVendor),
         ssmConfigService.updateParameter('llm', 'chat-model', chatModel.trim()),
         ssmConfigService.updateParameter('llm', 'base-url', baseUrl.trim()),
-        ssmConfigService.updateParameter('llm', 'embedding-model', embeddingModel.trim()),
       ]);
 
       if (connectionMode === 'gateway') {
@@ -336,7 +332,7 @@ const LlmProviderSettings: React.FC = () => {
                   </SelectContent>
                 </Select>
               </Field>
-              <Field label="Chat model">
+              <Field label="Model" hint="Refresh loads the latest list from TokenPlus">
                 <div className="flex gap-2">
                   <Select value={chatModel} onValueChange={setChatModel}>
                     <SelectTrigger className="min-w-0 flex-1 font-mono text-sm">
@@ -354,15 +350,6 @@ const LlmProviderSettings: React.FC = () => {
                     <Icon name="refresh" className="h-4 w-4" />
                   </Button>
                 </div>
-                <Input
-                  className="mt-2 font-mono text-sm"
-                  value={chatModel}
-                  onChange={(e) => {
-                    setChatModel(e.target.value);
-                    setGatewayProvider(inferGatewayProvider(e.target.value));
-                  }}
-                  placeholder="Or type a model id"
-                />
               </Field>
             </>
           ) : (
@@ -399,7 +386,7 @@ const LlmProviderSettings: React.FC = () => {
                 />
               </Field>
               <Field
-                label="Chat model"
+                label="Model"
                 hint={`Saved per vendor — e.g. ${DIRECT_VENDORS.find((v) => v.id === directVendor)?.modelHint}`}
               >
                 <Select value={chatModel} onValueChange={setChatModel}>
@@ -414,23 +401,9 @@ const LlmProviderSettings: React.FC = () => {
                     ))}
                   </SelectContent>
                 </Select>
-                <Input
-                  className="mt-2 font-mono text-sm"
-                  value={chatModel}
-                  onChange={(e) => setChatModel(e.target.value)}
-                  placeholder="Or type a model id"
-                />
               </Field>
             </>
           )}
-
-          <Field label="Embedding model" hint="Knowledge Processor indexing (RAG)">
-            <Input
-              value={embeddingModel}
-              onChange={(e) => setEmbeddingModel(e.target.value)}
-              className="font-mono text-sm"
-            />
-          </Field>
 
           <div className="flex flex-wrap gap-2 pt-2">
             <Button type="button" onClick={() => void handleSave()} disabled={saving}>
