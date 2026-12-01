@@ -694,6 +694,33 @@ class WorkerPool:
 # Initialize worker pool
 pool = WorkerPool(MIN_WORKERS, MAX_WORKERS, MCP_CMD)
 
+
+async def _deferred_embedding_indexers(
+    automation_indexer,
+    solutions_indexer,
+    solutions_api_module,
+) -> None:
+    """Run heavy embedding/index passes after startup so /health succeeds quickly."""
+    if automation_indexer is not None:
+        try:
+            stats = await automation_indexer.index_all()
+            logger.info(
+                f"Automation indexer (background): use_cases={stats.get('indexed_use_cases')} "
+                f"steps={stats.get('indexed_steps')} bindings={stats.get('indexed_tool_bindings')} "
+                f"missing_tools={len(stats.get('missing_tools') or [])} "
+                f"missing_apis={len(stats.get('missing_connector_apis') or [])}"
+            )
+        except Exception as exc:
+            logger.warning(f"Automation indexer run failed (non-fatal): {exc}")
+    if solutions_indexer is not None and solutions_api_module is not None:
+        try:
+            await solutions_indexer.index_all()
+            solutions_api_module.configure(solutions_indexer)
+            logger.info("Solutions catalog NLP search indexer ready (background)")
+        except Exception as exc:
+            logger.warning(f"Solutions catalog indexer failed (non-fatal): {exc}")
+
+
 @app.on_event("startup")
 async def startup_event():
     """Start worker pool and mount API routes on application startup"""
@@ -1071,20 +1098,10 @@ async def startup_event():
                 _auto_diag_mod.configure(_automation_indexer)
                 app.include_router(_auto_api_mod.router)
                 app.include_router(_auto_diag_mod.router)
-                # Run the indexer once (idempotent). Failures are non-fatal so
-                # the Copilot still falls back to today's behaviour.
-                try:
-                    _idx_stats = await _automation_indexer.index_all()
-                    logger.info(
-                        f"Automation indexer: use_cases={_idx_stats.get('indexed_use_cases')} "
-                        f"steps={_idx_stats.get('indexed_steps')} bindings={_idx_stats.get('indexed_tool_bindings')} "
-                        f"missing_tools={len(_idx_stats.get('missing_tools') or [])} "
-                        f"missing_apis={len(_idx_stats.get('missing_connector_apis') or [])}"
-                    )
-                except Exception as ide:
-                    logger.warning(f"Automation indexer run failed (non-fatal): {ide}")
-
-                # Wire NLP search indexer when pgvector is available.
+                # Defer embedding/index passes: TokenPlus embedding failures are
+                # slow per YAML file and can exceed the K8s startup probe (~60s).
+                _solutions_indexer = None
+                _sol_api = None
                 try:
                     from src.services.solutions_indexer import SolutionsIndexer
                     from src.apis import solutions_yaml_api as _sol_api
@@ -1092,11 +1109,19 @@ async def startup_event():
                         embedding_service=_emb,
                         vector_store=_vec,
                     )
-                    await _solutions_indexer.index_all()
                     _sol_api.configure(_solutions_indexer)
-                    logger.info("Solutions catalog NLP search indexer wired")
+                    logger.info(
+                        "Solutions catalog NLP search wired (index build deferred to background)"
+                    )
                 except Exception as sie:
-                    logger.warning(f"Solutions catalog indexer failed (non-fatal): {sie}")
+                    logger.warning(f"Solutions catalog indexer init failed (non-fatal): {sie}")
+
+                asyncio.create_task(
+                    _deferred_embedding_indexers(
+                        _automation_indexer, _solutions_indexer, _sol_api
+                    )
+                )
+                logger.info("Automation + solutions embedding index scheduled (background)")
             else:
                 logger.warning(
                     "Automation indexer init: no embedding/vector service - skipped "
