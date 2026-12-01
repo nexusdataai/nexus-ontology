@@ -438,8 +438,8 @@ SECRETS_SCHEMA = {
         "managed_by": None  # Managed directly
     },
     "llm-provider": {
-        "label": "Model provider",
-        "description": "TokenPlus or OpenAI-compatible API key and optional overrides for the Copilot",
+        "label": "TokenPlus / LLM API",
+        "description": "API key, base URL, and default chat model for Copilot and Knowledge Processor",
         "keys": ["api_key", "base_url", "chat_model"],
         "managed_by": None,
     },
@@ -763,8 +763,14 @@ class SSMService:
             List of secret metadata
         """
         secrets = []
-        
-        for secret_name, secret_info in SECRETS_SCHEMA.items():
+
+        # Surface TokenPlus / Copilot credentials first in the UI.
+        ordered = sorted(
+            SECRETS_SCHEMA.items(),
+            key=lambda item: (0 if item[0] == "llm-provider" else 1, item[0]),
+        )
+
+        for secret_name, secret_info in ordered:
             full_name = self._get_secret_name(secret_name)
             
             # Try to get metadata
@@ -880,9 +886,37 @@ class SSMService:
         success = self.secrets_loader.put_secret(full_name, json.dumps(merged))
         
         if success:
-            # Invalidate cache
+            # Invalidate cache so the next LLM call loads fresh credentials.
             self.secrets_loader.invalidate_secret(full_name)
-            
+            self.secrets_loader.clear_cache()
+
+            key_val = values.get("api_key") or values.get("OPENAI_API_KEY") or values.get("TOKENPLUS_API_KEY")
+            if key_val and name in ("llm-provider", "openai"):
+                os.environ["TOKENPLUS_API_KEY"] = key_val
+                os.environ["OPENAI_API_KEY"] = key_val
+
+            # Keep legacy OpenAI secret and Model provider in sync for the same key.
+            if name == "openai" and key_val:
+                try:
+                    lp_name = self._get_secret_name("llm-provider")
+                    existing_lp = self.secrets_loader.get_secret(lp_name, parse_json=True)
+                    merged_lp = {**(existing_lp if isinstance(existing_lp, dict) else {}), "api_key": key_val}
+                    import json as _json
+                    self.secrets_loader.put_secret(lp_name, _json.dumps(merged_lp))
+                    self.secrets_loader.invalidate_secret(lp_name)
+                except Exception as exc:
+                    logger.warning(f"Could not mirror OpenAI key to llm-provider: {exc}")
+            elif name == "llm-provider" and key_val:
+                try:
+                    oa_name = self._get_secret_name("openai")
+                    existing_oa = self.secrets_loader.get_secret(oa_name, parse_json=True)
+                    merged_oa = {**(existing_oa if isinstance(existing_oa, dict) else {}), "OPENAI_API_KEY": key_val, "api_key": key_val}
+                    import json as _json
+                    self.secrets_loader.put_secret(oa_name, _json.dumps(merged_oa))
+                    self.secrets_loader.invalidate_secret(oa_name)
+                except Exception as exc:
+                    logger.warning(f"Could not mirror llm-provider key to openai: {exc}")
+
             logger.info(f"Secret {full_name} updated by {user}")
         
         return {

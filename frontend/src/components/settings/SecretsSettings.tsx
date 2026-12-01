@@ -226,7 +226,9 @@ const SecretsSettings: React.FC = () => {
       <p className="flex items-start gap-2 text-sm text-muted-foreground">
         <Icon name="info" className="mt-0.5 h-4 w-4 shrink-0 text-subtle-foreground" />
         <span className="max-w-3xl">
-          Values are never shown in full. To change one, enter the complete new value. Secrets managed by a connector are changed in that connector.
+          Values are never shown in full. To change one, enter the complete new value. For TokenPlus and chat models, use{' '}
+          <strong className="font-medium text-foreground">Language model</strong> in the menu — or edit{' '}
+          <strong className="font-medium text-foreground">TokenPlus / LLM API</strong> here. Updates apply on the next API call.
         </span>
       </p>
 

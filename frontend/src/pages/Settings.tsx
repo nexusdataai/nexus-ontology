@@ -19,6 +19,7 @@ import { UserManagementPanel } from '@/pages/UserManagement';
 import LogLevelSettings from '@/components/settings/LogLevelSettings';
 import SystemSettings from '@/components/settings/SystemSettings';
 import SecretsSettings from '@/components/settings/SecretsSettings';
+import LlmProviderSettings from '@/components/settings/LlmProviderSettings';
 import { LicensePage } from '@/components/settings/license';
 import { RefreshProvider } from '@/context/RefreshContext';
 
@@ -36,6 +37,7 @@ const SETTINGS_MENU: { label: string; items: { value: string; label: string; ico
     { value: 'rbac', label: 'Roles and permissions', icon: 'shield-check', gate: 'rbac' },
   ] },
   { label: 'Platform', items: [
+    { value: 'llm', label: 'Language model', icon: 'brain-ai', gate: 'secrets' },
     { value: 'system', label: 'System', icon: 'server', gate: 'system' },
     { value: 'secrets', label: 'Secrets', icon: 'lock', gate: 'secrets' },
     { value: 'advanced', label: 'Advanced', icon: 'sliders' },
@@ -503,6 +505,14 @@ const SettingsContent: React.FC = () => {
                 <RBACManager />
               ) : (
                 <Restricted what="RBAC management" who="administrators and executives" />
+              )}
+            </TabsContent>
+
+            <TabsContent value="llm" className="space-y-6">
+              {canManageSecrets ? (
+                <LlmProviderSettings />
+              ) : (
+                <Restricted what="Language model settings" who="administrators" />
               )}
             </TabsContent>
 

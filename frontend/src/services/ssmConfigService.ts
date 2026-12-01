@@ -254,6 +254,29 @@ export async function getLlmModels(): Promise<LlmModelsResponse> {
   return apiClient.get<LlmModelsResponse>('/api/v1/config/llm/models');
 }
 
+export interface LlmConfigResponse {
+  provider: string;
+  chat_model: string;
+  embedding_model: string;
+  base_url: string | null;
+  api_key_configured: boolean;
+}
+
+export async function getLlmConfig(): Promise<LlmConfigResponse> {
+  return apiClient.get<LlmConfigResponse>('/api/v1/config/llm/config');
+}
+
+export interface LlmTestResponse {
+  ok: boolean;
+  provider: string;
+  model: string;
+  reply: string;
+}
+
+export async function testLlmConnection(): Promise<LlmTestResponse> {
+  return apiClient.post<LlmTestResponse>('/api/v1/config/llm/test', {});
+}
+
 // =============================================================================
 // Service Object Export
 // =============================================================================
@@ -279,6 +302,8 @@ export const ssmConfigService = {
   // Environment
   getEnvironmentInfo,
   getLlmModels,
+  getLlmConfig,
+  testLlmConnection,
   
   // Log Level
   getLogLevel,

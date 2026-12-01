@@ -508,6 +508,62 @@ async def update_parameter(
 # LLM (TokenPlus / OpenAI-compatible)
 # =============================================================================
 
+@router.get("/llm/config")
+async def get_llm_config(_: bool = Depends(require_admin)):
+    """Current LLM gateway settings (no secret values)."""
+    try:
+        from src.services.control_plane.llm_settings import (
+            get_chat_model,
+            get_embedding_model,
+            get_llm_api_key,
+            get_llm_base_url,
+            get_llm_provider,
+        )
+
+        return {
+            "provider": get_llm_provider(),
+            "chat_model": get_chat_model(),
+            "embedding_model": get_embedding_model(),
+            "base_url": get_llm_base_url(),
+            "api_key_configured": bool(get_llm_api_key()),
+        }
+    except Exception as e:
+        logger.error(f"Failed to read LLM config: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/llm/test")
+async def test_llm_connection(_: bool = Depends(require_admin)):
+    """Send a minimal chat completion to verify provider, key, base URL, and model."""
+    try:
+        from src.services.control_plane.llm_settings import get_chat_model, get_llm_api_key, get_llm_provider
+        from src.services.control_plane.llm_client import get_llm_client
+
+        if not get_llm_api_key():
+            raise HTTPException(status_code=400, detail="No API key configured. Add one under Model provider.")
+
+        client = get_llm_client()
+        if not client.available:
+            raise HTTPException(status_code=400, detail="LLM client is not available (missing openai package or key).")
+
+        result = client.chat(
+            messages=[{"role": "user", "content": "Reply with exactly: OK"}],
+            max_tokens=16,
+            temperature=0,
+        )
+        return {
+            "ok": True,
+            "provider": get_llm_provider(),
+            "model": get_chat_model(),
+            "reply": (result.get("content") or "").strip()[:200],
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"LLM test failed: {e}")
+        raise HTTPException(status_code=502, detail=str(e))
+
+
 @router.get("/llm/models")
 async def list_llm_models(_: bool = Depends(require_admin)):
     """
