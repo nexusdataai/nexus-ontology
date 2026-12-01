@@ -74,6 +74,54 @@ export class ApiError extends Error {
   }
 }
 
+/** Parse FastAPI / backend JSON error bodies into a user-visible string. */
+export function messageFromApiErrorBody(
+  errorData: unknown,
+  status: number,
+  statusText: string
+): string {
+  if (errorData == null) {
+    return `API request failed: ${status} ${statusText}`;
+  }
+  if (typeof errorData === 'string' && errorData.trim()) {
+    return errorData.trim();
+  }
+  if (typeof errorData !== 'object') {
+    return `API request failed: ${status} ${statusText}`;
+  }
+  const body = errorData as Record<string, unknown>;
+  const msg = body.message;
+  if (typeof msg === 'string' && msg.trim()) {
+    return msg.trim();
+  }
+  const detail = body.detail;
+  if (typeof detail === 'string' && detail.trim()) {
+    return detail.trim();
+  }
+  if (Array.isArray(detail)) {
+    const parts = detail
+      .map((item) => {
+        if (typeof item === 'string') return item;
+        if (item && typeof item === 'object' && 'msg' in item) {
+          return String((item as { msg?: string }).msg ?? '');
+        }
+        return '';
+      })
+      .filter(Boolean);
+    if (parts.length) return parts.join('; ');
+  }
+  if (detail && typeof detail === 'object' && !Array.isArray(detail)) {
+    const nested = (detail as Record<string, unknown>).message;
+    if (typeof nested === 'string' && nested.trim()) return nested.trim();
+  }
+  const err = body.error;
+  if (err && typeof err === 'object' && 'message' in err) {
+    const em = (err as { message?: string }).message;
+    if (typeof em === 'string' && em.trim()) return em.trim();
+  }
+  return `API request failed: ${status} ${statusText}`;
+}
+
 /**
  * Options for API requests
  */
@@ -136,7 +184,7 @@ export async function apiRequest<T = any>(
         errorData = null;
       }
       throw new ApiError(
-        errorData?.message || `API request failed: ${response.status} ${response.statusText}`,
+        messageFromApiErrorBody(errorData, response.status, response.statusText),
         response.status,
         response.statusText,
         errorData

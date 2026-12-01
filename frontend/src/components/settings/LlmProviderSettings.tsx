@@ -16,7 +16,14 @@ import {
 import { Icon } from '@/components/ds/Icon';
 import { Field, InlineError, StatusPill } from '@/components/ds/kit';
 import { cn } from '@/lib/utils';
+import { ApiError } from '@/services/apiClient';
 import { ssmConfigService } from '@/services/ssmConfigService';
+
+function formatSettingsError(err: unknown, fallback: string): string {
+  if (err instanceof ApiError) return err.message;
+  if (err instanceof Error && err.message) return err.message;
+  return fallback;
+}
 
 type ConnectionMode = 'gateway' | 'direct';
 type DirectVendor = 'openai' | 'anthropic' | 'google';
@@ -171,7 +178,7 @@ const LlmProviderSettings: React.FC = () => {
       setTimeout(() => setSuccess(null), 6000);
       await load();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Save failed.');
+      setError(formatSettingsError(err, 'Save failed.'));
     } finally {
       setSaving(false);
     }
@@ -185,7 +192,7 @@ const LlmProviderSettings: React.FC = () => {
       const res = await ssmConfigService.testLlmConnection();
       setTestResult(res.reply || 'Connected.');
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Connection test failed.');
+      setError(formatSettingsError(err, 'Connection test failed.'));
     } finally {
       setTesting(false);
     }
