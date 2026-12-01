@@ -56,8 +56,14 @@ MIN_WORKERS=2
 MAX_WORKERS=8
 MCP_REQUEST_TIMEOUT=300.0
 
-# --- OpenAI ---
-OPENAI_API_KEY=sk-proj-your-openai-api-key
+# --- LLM (TokenPlus or OpenAI-compatible) ---
+# Prefer Settings → Secrets → Model provider (api_key) in deployed environments.
+TOKENPLUS_API_KEY=sk-your-tokenplus-key
+LLM_PROVIDER=tokenplus
+OPENAI_BASE_URL=https://tokenplus.net/v1
+LLM_CHAT_MODEL=deepseek-v4-flash
+# Legacy alias:
+# OPENAI_API_KEY=sk-your-tokenplus-key
 
 # --- Cognito (optional) ---
 # COGNITO_REGION=ap-southeast-1

@@ -239,6 +239,21 @@ export async function updateLogLevel(
   });
 }
 
+export interface LlmModelOption {
+  id: string;
+  name: string;
+}
+
+export interface LlmModelsResponse {
+  provider: string;
+  selected_model: string;
+  models: LlmModelOption[];
+}
+
+export async function getLlmModels(): Promise<LlmModelsResponse> {
+  return apiClient.get<LlmModelsResponse>('/api/v1/config/llm/models');
+}
+
 // =============================================================================
 // Service Object Export
 // =============================================================================
@@ -263,6 +278,7 @@ export const ssmConfigService = {
   
   // Environment
   getEnvironmentInfo,
+  getLlmModels,
   
   // Log Level
   getLogLevel,

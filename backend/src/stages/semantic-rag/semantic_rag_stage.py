@@ -17,6 +17,16 @@ if _stages_dir not in sys.path:
 
 from base_stage import BaseStage
 
+
+def _default_semantic_rag_llm_model() -> str:
+    try:
+        from src.services.control_plane.llm_settings import get_chat_model
+
+        return get_chat_model()
+    except Exception:
+        return "gpt-4o-mini"
+
+
 _current_dir = os.path.dirname(os.path.abspath(__file__))
 if _current_dir not in sys.path:
     sys.path.insert(0, _current_dir)
@@ -95,7 +105,7 @@ class SemanticRagStage(BaseStage):
             integration_path=config_data.get('integration_path', journey_metadata.get('integration_path', '')),
             policy_s3_prefix=config_data.get('policy_s3_prefix', ''),
             enrich_with_llm=config_data.get('enrich_with_llm', True),
-            llm_model=config_data.get('llm_model', 'gpt-4o-mini'),
+            llm_model=config_data.get('llm_model') or _default_semantic_rag_llm_model(),
             skip_enrichment=config_data.get('skip_enrichment', False),
             skip_graph=config_data.get('skip_graph', False),
             skip_validation=config_data.get('skip_validation', False),

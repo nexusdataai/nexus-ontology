@@ -164,6 +164,8 @@ class CopilotEngine:
         self._automation = automation_indexer
         self._sessions: Dict[str, CopilotSession] = {}
         self._llm_client = None
+        self._llm_client_sig = None
+        self._llm_chat_model = "deepseek-v4-flash"
         # Phase 2: cross-replica persistence. When PG is configured the
         # store mirrors session state to a JSONB row so restart / load-
         # balanced requests don't lose the journey context.
@@ -266,23 +268,25 @@ class CopilotEngine:
         return session
 
     def _get_llm(self):
-        # Resolve the key fresh on every call so AWS Secrets Manager
-        # rotations propagate without a pod restart. We still cache the
-        # openai.OpenAI client across calls and only rebuild it when the
-        # underlying key has actually changed.
-        api_key = os.getenv("OPENAI_API_KEY", "")
-        if not api_key:
-            try:
-                from src.config.config_provider import get_config
-                api_key = get_config().openai_api_key or ""
-            except Exception:
-                pass
+        from src.services.control_plane.llm_settings import (
+            get_chat_model,
+            get_llm_api_key,
+            get_llm_base_url,
+            openai_client_kwargs,
+        )
+
+        api_key = get_llm_api_key() or ""
+        base_url = get_llm_base_url()
         if not api_key:
             return None
-        if self._llm_client is None or getattr(self, "_llm_client_key", None) != api_key:
+        sig = (api_key, base_url)
+        if self._llm_client is None or getattr(self, "_llm_client_sig", None) != sig:
             import openai
-            self._llm_client = openai.OpenAI(api_key=api_key, timeout=60.0)
-            self._llm_client_key = api_key
+
+            kwargs = {**openai_client_kwargs(), "timeout": 60.0}
+            self._llm_client = openai.OpenAI(**kwargs)
+            self._llm_client_sig = sig
+        self._llm_chat_model = get_chat_model()
         return self._llm_client
 
     def _get_tool_catalog(self) -> str:
@@ -448,8 +452,10 @@ class CopilotEngine:
         for attempt in range(3):
             try:
                 response = llm.chat.completions.create(
-                    model="gpt-4o-mini", messages=messages,
-                    temperature=0.2, max_tokens=2000,
+                    model=self._llm_chat_model,
+                    messages=messages,
+                    temperature=0.2,
+                    max_tokens=2000,
                 )
                 content = (response.choices[0].message.content or "").strip()
                 if content.startswith("```"):
@@ -1069,8 +1075,10 @@ class CopilotEngine:
 
         try:
             response = llm.chat.completions.create(
-                model="gpt-4o-mini", messages=[{"role": "user", "content": prompt}],
-                temperature=0.2, max_tokens=1500,
+                model=self._llm_chat_model,
+                messages=[{"role": "user", "content": prompt}],
+                temperature=0.2,
+                max_tokens=1500,
             )
             content = response.choices[0].message.content.strip()
             if content.startswith("```"):

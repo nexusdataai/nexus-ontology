@@ -63,6 +63,15 @@ def _find_ek_dir():
 _EK_DIR = _find_ek_dir()
 
 
+def _default_semantic_rag_llm_model() -> str:
+    try:
+        from src.services.control_plane.llm_settings import get_chat_model
+
+        return get_chat_model()
+    except Exception:
+        return "gpt-4o-mini"
+
+
 @dataclass
 class SemanticRagConfig:
     """Configuration for the Semantic RAG pipeline."""
@@ -72,7 +81,7 @@ class SemanticRagConfig:
     schema_dir: str = ""
     policy_s3_prefix: str = ""
     enrich_with_llm: bool = True
-    llm_model: str = "gpt-4o-mini"
+    llm_model: str = field(default_factory=lambda: _default_semantic_rag_llm_model())
     graph_hops: int = 2
     min_similarity: float = 0.20
     aws_region: str = "us-east-1"

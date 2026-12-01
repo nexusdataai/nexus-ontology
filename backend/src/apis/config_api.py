@@ -505,6 +505,34 @@ async def update_parameter(
 
 
 # =============================================================================
+# LLM (TokenPlus / OpenAI-compatible)
+# =============================================================================
+
+@router.get("/llm/models")
+async def list_llm_models(_: bool = Depends(require_admin)):
+    """
+    List chat models available to the configured gateway (TokenPlus GET /v1/models).
+    Falls back to a static suggestion list when the key is missing or the call fails.
+    """
+    try:
+        from src.services.control_plane.llm_settings import (
+            get_chat_model,
+            get_llm_provider,
+            list_tokenplus_models_sync,
+        )
+
+        models = list_tokenplus_models_sync()
+        return {
+            "provider": get_llm_provider(),
+            "selected_model": get_chat_model(),
+            "models": models,
+        }
+    except Exception as e:
+        logger.error(f"Failed to list LLM models: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# =============================================================================
 # Secrets Management Endpoints
 # =============================================================================
 

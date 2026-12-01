@@ -566,63 +566,18 @@ class ConfigProvider:
     @property
     def openai_api_key(self) -> Optional[str]:
         """
-        Get OpenAI API key.
-        
-        Always fetches fresh from Secrets Manager (no caching) to support
-        runtime key rotation without container restart.
+        Get LLM API key (OpenAI, TokenPlus, or other OpenAI-compatible gateway).
+
+        Delegates to ``llm_settings`` so Settings → Secrets ``llm-provider``
+        and TokenPlus keys work without a separate ``openai`` secret.
         """
-        logger.debug("🔑 ConfigProvider.openai_api_key called")
-        
-        # First check environment variable (set by .env.local or ECS secrets)
-        env_key = os.getenv('OPENAI_API_KEY')
-        if env_key:
-            key_preview = f"{env_key[:10]}...{env_key[-4:]}" if len(env_key) > 14 else "***"
-            logger.debug(f"✅ OpenAI key found in environment variable: {key_preview}")
-            return env_key
-        
-        use_secrets_manager = (
-            os.getenv('USE_LOCALSTACK', '').lower() == 'true'
-            or (is_aws_environment() and self.environment != 'local')
-        )
-        if use_secrets_manager:
-            try:
-                from .secrets_loader import SecretsLoader
-                # Use cache_ttl=0 to always fetch fresh from Secrets Manager
-                secrets_loader = SecretsLoader(region=self.aws_region, cache_ttl=0)
-                
-                secrets_prefix = os.getenv('SECRETS_PREFIX', f"{CAPABILITY_NAME}/{self.environment}/").rstrip('/')
-                secret_patterns = [
-                    f"{secrets_prefix}/openai",
-                    f"{CAPABILITY_NAME}/{self.environment}/openai",
-                ]
-                
-                for secret_name in secret_patterns:
-                    logger.debug(f"   Trying secret: {secret_name}")
-                    
-                    # Try as JSON with common keys
-                    for key in ['OPENAI_API_KEY', 'api_key', 'apiKey']:
-                        secret_value = secrets_loader.get_secret_value(secret_name, key)
-                        if secret_value:
-                            key_preview = f"{secret_value[:10]}...{secret_value[-4:]}" if len(secret_value) > 14 else "***"
-                            logger.debug(f"✅ Loaded OpenAI API key from Secrets Manager: {secret_name}[{key}] = {key_preview}")
-                            return secret_value
-                    
-                    # Try as raw string
-                    secret = secrets_loader.get_secret(secret_name, parse_json=False)
-                    if secret and not secret.startswith('{'):
-                        key_preview = f"{secret[:10]}...{secret[-4:]}" if len(secret) > 14 else "***"
-                        logger.debug(f"✅ Loaded OpenAI API key from Secrets Manager (raw): {secret_name} = {key_preview}")
-                        return secret
-                
-                logger.warning(f"⚠️  OpenAI key not found in any Secrets Manager patterns: {secret_patterns}")
-                        
-            except Exception as e:
-                logger.warning(f"❌ Failed to load OpenAI key from Secrets Manager: {e}")
-                import traceback
-                logger.debug(f"   Traceback: {traceback.format_exc()}")
-        
-        logger.warning("⚠️  OpenAI API key not found in any source (env or Secrets Manager)")
-        return None
+        try:
+            from src.services.control_plane.llm_settings import get_llm_api_key
+
+            return get_llm_api_key()
+        except Exception as e:
+            logger.warning(f"Failed to resolve LLM API key: {e}")
+            return None
 
 
 # Global configuration instance (lazy-loaded)

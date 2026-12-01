@@ -18,11 +18,10 @@ try:
 except ImportError:
     OPENAI_AVAILABLE = False
 
-from .embedding_service import _get_openai_key
+from .llm_settings import get_chat_model, get_llm_api_key, get_llm_base_url, openai_client_kwargs
 
 cp_logger = logger.bind(component="control-plane")
 
-DEFAULT_MODEL = "gpt-4o-mini"
 MAX_TOKENS_DEFAULT = 2048
 
 
@@ -32,7 +31,7 @@ class LLMClient:
     def __init__(
         self,
         api_key: Optional[str] = None,
-        model: str = DEFAULT_MODEL,
+        model: Optional[str] = None,
     ):
         # An explicit caller-supplied key is honored for the lifetime of the
         # instance. When None (the common case for the get_llm_client()
@@ -47,10 +46,12 @@ class LLMClient:
         # with so we can detect rotation and rebuild only when needed.
         self._client_key: Optional[str] = None
         self._async_client_key: Optional[str] = None
+        self._client_base: Optional[str] = None
+        self._async_client_base: Optional[str] = None
 
     @property
     def _api_key(self) -> Optional[str]:
-        return self._explicit_api_key or _get_openai_key()
+        return self._explicit_api_key or get_llm_api_key()
 
     @property
     def available(self) -> bool:
@@ -62,9 +63,15 @@ class LLMClient:
         key = self._api_key
         if not key:
             raise RuntimeError("OpenAI API key not configured")
-        if self._client is None or self._client_key != key:
-            self._client = openai.OpenAI(api_key=key)
+        base = get_llm_base_url()
+        sig = (key, base)
+        if self._client is None or (self._client_key, self._client_base) != sig:
+            kwargs = openai_client_kwargs()
+            if not kwargs.get("api_key"):
+                kwargs["api_key"] = key
+            self._client = openai.OpenAI(**kwargs)
             self._client_key = key
+            self._client_base = base
 
     def _ensure_async_client(self):
         if not OPENAI_AVAILABLE:
@@ -72,9 +79,15 @@ class LLMClient:
         key = self._api_key
         if not key:
             raise RuntimeError("OpenAI API key not configured")
-        if self._async_client is None or self._async_client_key != key:
-            self._async_client = openai.AsyncOpenAI(api_key=key)
+        base = get_llm_base_url()
+        sig = (key, base)
+        if self._async_client is None or (self._async_client_key, self._async_client_base) != sig:
+            kwargs = openai_client_kwargs()
+            if not kwargs.get("api_key"):
+                kwargs["api_key"] = key
+            self._async_client = openai.AsyncOpenAI(**kwargs)
             self._async_client_key = key
+            self._async_client_base = base
 
     @staticmethod
     def _parse_response(resp) -> Dict[str, Any]:
@@ -102,9 +115,14 @@ class LLMClient:
             ]
         return result
 
+    def _resolve_model(self) -> str:
+        if self._model:
+            return self._model
+        return get_chat_model()
+
     def _build_kwargs(self, messages, max_tokens, temperature, tools):
         kwargs: Dict[str, Any] = {
-            "model": self._model,
+            "model": self._resolve_model(),
             "messages": messages,
             "max_tokens": max_tokens,
             "temperature": temperature,

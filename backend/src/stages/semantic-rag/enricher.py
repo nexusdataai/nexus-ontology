@@ -34,11 +34,24 @@ LLM_TIMEOUT = 30.0
 SCHEMA_CATEGORIES = {"schema", "fdw", "database", "table", "column"}
 
 
+def _default_enricher_model() -> str:
+    try:
+        from src.services.control_plane.llm_settings import get_chat_model
+
+        return get_chat_model()
+    except Exception:
+        return "gpt-4o-mini"
+
+
 class Enricher:
-    def __init__(self, logger=None, model: str = "gpt-4o-mini",
-                 progress_callback: Optional[Callable[[int, int], None]] = None):
+    def __init__(
+        self,
+        logger=None,
+        model: Optional[str] = None,
+        progress_callback: Optional[Callable[[int, int], None]] = None,
+    ):
         self._log = logger
-        self._model = model
+        self._model = model or _default_enricher_model()
         self._total_tokens = 0
         self._progress_callback = progress_callback
 
@@ -232,22 +245,23 @@ class Enricher:
         return "\n".join(parts)
 
     def _enrich_with_llm(self, docs: List[OntoDocument], base_done: int, total: int) -> Tuple[int, int]:
-        api_key = os.getenv("OPENAI_API_KEY", "")
-        if not api_key:
-            try:
-                from src.config.config_provider import get_config
-                config = get_config()
-                api_key = config.openai_api_key or ""
-            except Exception:
-                pass
+        try:
+            from src.services.control_plane.llm_settings import (
+                get_chat_model,
+                get_llm_api_key,
+                openai_client_kwargs,
+            )
+            api_key = get_llm_api_key() or ""
+        except Exception:
+            api_key = os.getenv("OPENAI_API_KEY", "")
 
         if not api_key:
-            self._info("No OpenAI API key — skipping LLM enrichment for complex docs")
+            self._info("No LLM API key — skipping LLM enrichment for complex docs")
             return len(docs), 0
 
         try:
             import openai
-            client = openai.OpenAI(api_key=api_key, timeout=LLM_TIMEOUT)
+            client = openai.OpenAI(**{**openai_client_kwargs(), "timeout": LLM_TIMEOUT})
         except ImportError:
             self._info("openai package not installed — skipping LLM enrichment")
             return len(docs), 0

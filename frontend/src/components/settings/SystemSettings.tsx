@@ -65,6 +65,7 @@ const SystemSettings: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [invalidatingCache, setInvalidatingCache] = useState(false);
+  const [llmModels, setLlmModels] = useState<{ id: string; name: string }[]>([]);
   // Which group is shown on the right (view state only).
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
 
@@ -109,6 +110,22 @@ const SystemSettings: React.FC = () => {
   useEffect(() => {
     fetchParameters();
   }, [fetchParameters]);
+
+  useEffect(() => {
+  if (selectedCategory !== 'llm') return;
+    let cancelled = false;
+    ssmConfigService
+      .getLlmModels()
+      .then((res) => {
+        if (!cancelled) setLlmModels(res.models ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setLlmModels([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedCategory]);
 
   // Handle parameter value change
   const handleValueChange = (category: string, paramName: string, value: string) => {
@@ -216,6 +233,27 @@ const SystemSettings: React.FC = () => {
     // The simulator / real choice is a two-way switch so the active mode is
     // obvious at a glance. Triggered by the category name only; every other
     // 'select' parameter keeps the standard dropdown.
+    if (category === 'llm' && paramName === 'chat-model' && llmModels.length > 0) {
+      const options = [...new Set([value, ...llmModels.map((m) => m.id)].filter(Boolean))];
+      return (
+        <Select value={value} onValueChange={(v) => handleValueChange(category, paramName, v)}>
+          <SelectTrigger id={inputId} className="w-full">
+            <SelectValue placeholder="Select a model" />
+          </SelectTrigger>
+          <SelectContent>
+            {options.map((option) => {
+              const label = llmModels.find((m) => m.id === option)?.name ?? option;
+              return (
+                <SelectItem key={option} value={option}>
+                  {label}
+                </SelectItem>
+              );
+            })}
+          </SelectContent>
+        </Select>
+      );
+    }
+
     if (
       param.type === 'select' &&
       category === 'data_source_mode' &&

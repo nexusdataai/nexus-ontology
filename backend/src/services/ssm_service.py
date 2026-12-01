@@ -23,6 +23,38 @@ CAPABILITY_NAME = os.getenv("CAPABILITY_NAME", "call-processing")
 # =============================================================================
 
 PARAMETER_CATEGORIES = {
+    "llm": {
+        "label": "Language model (Copilot)",
+        "description": "OpenAI-compatible LLM gateway (OpenAI or TokenPlus)",
+        "icon": "brain-ai",
+        "parameters": {
+            "provider": {
+                "description": "LLM gateway (TokenPlus uses https://tokenplus.net/v1)",
+                "default": "tokenplus",
+                "type": "select",
+                "options": ["tokenplus", "openai", "custom"],
+                "env_var": "LLM_PROVIDER",
+            },
+            "chat-model": {
+                "description": "Chat model id (e.g. deepseek-v4-flash on TokenPlus)",
+                "default": "deepseek-v4-flash",
+                "type": "text",
+                "env_var": "LLM_CHAT_MODEL",
+            },
+            "base-url": {
+                "description": "Override base URL (OpenAI SDK: must end with /v1). Leave default for TokenPlus.",
+                "default": "https://tokenplus.net/v1",
+                "type": "text",
+                "env_var": "OPENAI_BASE_URL",
+            },
+            "embedding-model": {
+                "description": "Embeddings model for RAG indexing",
+                "default": "text-embedding-3-small",
+                "type": "text",
+                "env_var": "LLM_EMBEDDING_MODEL",
+            },
+        },
+    },
     "server": {
         "label": "Server Configuration",
         "description": "Gateway and server settings",
@@ -405,10 +437,16 @@ SECRETS_SCHEMA = {
         "keys": ["API_KEY"],
         "managed_by": None  # Managed directly
     },
+    "llm-provider": {
+        "label": "Model provider",
+        "description": "TokenPlus or OpenAI-compatible API key and optional overrides for the Copilot",
+        "keys": ["api_key", "base_url", "chat_model"],
+        "managed_by": None,
+    },
     "openai": {
-        "label": "OpenAI",
-        "description": "OpenAI API key for AI analysis",
-        "keys": ["OPENAI_API_KEY"],
+        "label": "OpenAI (legacy)",
+        "description": "Deprecated — prefer Model provider. OpenAI API key for AI analysis",
+        "keys": ["OPENAI_API_KEY", "api_key"],
         "managed_by": None
     },
     "license": {

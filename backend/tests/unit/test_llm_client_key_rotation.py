@@ -63,7 +63,7 @@ def test_llm_client_picks_up_rotated_key_without_reconstruction(monkeypatch):
     from src.services.control_plane import llm_client as mod
     _patch_openai(monkeypatch, mod)
     # Start with no key resolvable anywhere.
-    monkeypatch.setattr(mod, "_get_openai_key", lambda: None)
+    monkeypatch.setattr(mod, "get_llm_api_key", lambda: None)
 
     client = mod.LLMClient()  # construction does NOT snapshot any more
     assert client.available is False
@@ -73,7 +73,7 @@ def test_llm_client_picks_up_rotated_key_without_reconstruction(monkeypatch):
 
     # Operator rotates the key in AWS Secrets Manager → next call to the
     # resolver returns the real key.
-    monkeypatch.setattr(mod, "_get_openai_key", lambda: "sk-rotated-XYZ")
+    monkeypatch.setattr(mod, "get_llm_api_key", lambda: "sk-rotated-XYZ")
 
     assert client.available is True
     client._ensure_client()
@@ -86,7 +86,7 @@ def test_llm_client_rebuilds_when_key_changes(monkeypatch):
     """A second rotation while the instance is still alive must rebuild."""
     from src.services.control_plane import llm_client as mod
     _patch_openai(monkeypatch, mod)
-    monkeypatch.setattr(mod, "_get_openai_key", lambda: "sk-first")
+    monkeypatch.setattr(mod, "get_llm_api_key", lambda: "sk-first")
     client = mod.LLMClient()
     client._ensure_client()
     first = client._client
@@ -97,7 +97,7 @@ def test_llm_client_rebuilds_when_key_changes(monkeypatch):
     assert client._client is first
 
     # Rotate to a different key → must rebuild with the new value.
-    monkeypatch.setattr(mod, "_get_openai_key", lambda: "sk-second")
+    monkeypatch.setattr(mod, "get_llm_api_key", lambda: "sk-second")
     client._ensure_client()
     assert client._client is not first
     assert client._client.api_key == "sk-second"
@@ -114,7 +114,7 @@ def test_llm_client_explicit_key_overrides_resolver(monkeypatch):
         calls.append(1)
         raise RuntimeError("resolver should not be called")
 
-    monkeypatch.setattr(mod, "_get_openai_key", boom)
+    monkeypatch.setattr(mod, "get_llm_api_key", boom)
     client = mod.LLMClient(api_key="sk-explicit")
     client._ensure_client()
     assert client._client.api_key == "sk-explicit"

@@ -26,36 +26,15 @@ except ImportError:
 
 cp_logger = logger.bind(component="control-plane")
 
-EMBEDDING_MODEL = "text-embedding-3-small"
 EMBEDDING_DIMENSIONS = 1536
 
 
-def _get_openai_key() -> Optional[str]:
-    key = os.environ.get("OPENAI_API_KEY", "").strip()
-    if key:
-        return key
-    if CONFIG_AVAILABLE:
-        try:
-            config = get_config()
-            return getattr(config, "openai_api_key", None)
-        except Exception:
-            pass
-    try:
-        import boto3
-        sm = boto3.client("secretsmanager", region_name=os.getenv("AWS_REGION", "us-east-1"))
-        env = os.getenv("ENVIRONMENT", "prod")
-        for pattern in (f"call-processing/{env}/openai", f"call-processing-{env}-openai"):
-            try:
-                secret = sm.get_secret_value(SecretId=pattern)
-                data = json.loads(secret["SecretString"])
-                for k in ("OPENAI_API_KEY", "api_key", "apiKey"):
-                    if k in data:
-                        return data[k]
-            except Exception:
-                continue
-    except Exception:
-        pass
-    return None
+from .llm_settings import (
+    get_embedding_model,
+    get_llm_base_url,
+    openai_client_kwargs,
+    _get_openai_key,
+)
 
 
 class EmbeddingService:
@@ -68,6 +47,7 @@ class EmbeddingService:
         self._explicit_api_key = api_key
         self._client = None
         self._client_key: Optional[str] = None
+        self._client_base: Optional[str] = None
 
     @property
     def _api_key(self) -> Optional[str]:
@@ -83,15 +63,21 @@ class EmbeddingService:
         key = self._api_key
         if not key:
             raise RuntimeError("OpenAI API key not configured")
-        if self._client is None or self._client_key != key:
-            self._client = openai.OpenAI(api_key=key)
+        base = get_llm_base_url()
+        client_sig = (key, base)
+        if self._client is None or (self._client_key, self._client_base) != client_sig:
+            kwargs = openai_client_kwargs()
+            if not kwargs.get("api_key"):
+                kwargs["api_key"] = key
+            self._client = openai.OpenAI(**kwargs)
             self._client_key = key
+            self._client_base = base
 
     def embed_text(self, text: str) -> List[float]:
         self._ensure_client()
         resp = self._client.embeddings.create(
             input=text,
-            model=EMBEDDING_MODEL,
+            model=get_embedding_model(),
         )
         return resp.data[0].embedding
 
@@ -102,7 +88,7 @@ class EmbeddingService:
             batch = texts[i : i + batch_size]
             resp = self._client.embeddings.create(
                 input=batch,
-                model=EMBEDDING_MODEL,
+                model=get_embedding_model(),
             )
             all_embeddings.extend([d.embedding for d in resp.data])
         cp_logger.info(f"Generated {len(all_embeddings)} embeddings")
