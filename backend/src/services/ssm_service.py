@@ -51,7 +51,7 @@ PARAMETER_CATEGORIES = {
             },
             "chat-model": {
                 "description": "Chat model id",
-                "default": "deepseek-v4-flash",
+                "default": "gpt-4o-mini",
                 "type": "text",
                 "env_var": "LLM_CHAT_MODEL",
             },

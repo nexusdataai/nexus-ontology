@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from typing import Any, Dict, List, Literal, Optional
 
 from loguru import logger
@@ -37,14 +38,14 @@ GATEWAY_SECRET = "llm-gateway"
 
 DIRECT_SECRET_PREFIX = "llm-direct"
 
-DEFAULT_GATEWAY_CHAT_MODEL = "deepseek-v4-flash"
+DEFAULT_GATEWAY_CHAT_MODEL = "gpt-4o-mini"
 DEFAULT_DIRECT_CHAT_MODEL = "gpt-4o-mini"
 TOKENPLUS_DEFAULT_BASE = "https://tokenplus.net/v1"
 
 DIRECT_VENDOR_DEFAULT_MODEL: Dict[str, str] = {
     "openai": "gpt-4o-mini",
-    "anthropic": "claude-sonnet-4-20250514",
-    "google": "gemini-2.0-flash",
+    "anthropic": "claude-sonnet-4-6",
+    "google": "gemini-2.5-flash",
 }
 
 # OpenAI Python SDK base_url when calling vendors directly (where supported).
@@ -54,24 +55,82 @@ DIRECT_VENDOR_BASE_URL: Dict[str, Optional[str]] = {
     "anthropic": None,
 }
 
+# Curated from https://tokenplus.net/models (GET /v1/models) — common chat models only.
 TOKENPLUS_MODEL_SUGGESTIONS: List[str] = [
+    # OpenAI
+    "gpt-4o-mini",
+    "gpt-4o",
+    "gpt-5-mini",
+    "gpt-5.4-mini",
+    "gpt-5.5",
+    "o3",
+    "o4-mini-deep-research",
+    # Anthropic
+    "claude-sonnet-4-6",
+    "claude-sonnet-4-5",
+    "claude-haiku-4-5",
+    "claude-opus-4-6",
+    "claude-sonnet-5-5",
+    "claude-haiku-5-5",
+    "claude-opus-4-7",
+    # Google
+    "gemini-2.5-flash",
+    "gemini-2.5-pro",
+    "gemini-2.5-flash-lite",
+    "gemini-3-flash-preview",
+    "gemini-3.5-flash",
+    # DeepSeek (TokenPlus)
     "deepseek-v4-flash",
     "deepseek-v4-pro",
-    "deepseek-chat",
-    "gpt-4o",
-    "gpt-4o-mini",
-    "claude-sonnet-4-6",
 ]
 
 DIRECT_VENDOR_MODEL_SUGGESTIONS: Dict[str, List[str]] = {
-    "openai": ["gpt-4o", "gpt-4o-mini", "gpt-4.1-mini", "o3-mini"],
+    "openai": ["gpt-4o-mini", "gpt-4o", "gpt-5-mini", "o3"],
     "anthropic": [
-        "claude-sonnet-4-20250514",
-        "claude-3-5-sonnet-20241022",
-        "claude-3-5-haiku-20241022",
+        "claude-sonnet-4-6",
+        "claude-sonnet-4-5",
+        "claude-haiku-4-5",
+        "claude-opus-4-6",
     ],
-    "google": ["gemini-2.0-flash", "gemini-2.5-pro", "gemini-2.5-flash"],
+    "google": [
+        "gemini-2.5-flash",
+        "gemini-2.5-pro",
+        "gemini-2.5-flash-lite",
+        "gemini-3.5-flash",
+    ],
 }
+
+_TOKENPLUS_MODEL_SKIP = re.compile(
+    r"(?:^|[-_])(benefit|fable|codex|nano)(?:$|[-_])|deep-research|customtools|/",
+    re.IGNORECASE,
+)
+_TOKENPLUS_MODEL_VENDOR = re.compile(
+    r"^(?:gpt-|o[34]|claude-(?:sonnet|opus|haiku)-|gemini-|deepseek-v)",
+    re.IGNORECASE,
+)
+
+
+def prioritize_tokenplus_models(models: List[Dict[str, str]]) -> List[Dict[str, str]]:
+    """Pin curated common models first; append other mainstream vendor ids from the catalog."""
+    by_id = {str(m.get("id") or "").strip(): m for m in models if m.get("id")}
+    out: List[Dict[str, str]] = []
+    seen: set[str] = set()
+    for mid in TOKENPLUS_MODEL_SUGGESTIONS:
+        if mid in by_id and mid not in seen:
+            out.append(by_id[mid])
+            seen.add(mid)
+    extras = sorted(
+        (
+            m
+            for mid, m in by_id.items()
+            if mid not in seen
+            and _TOKENPLUS_MODEL_VENDOR.search(mid)
+            and not _TOKENPLUS_MODEL_SKIP.search(mid)
+        ),
+        key=lambda row: row.get("id", ""),
+    )
+    out.extend(extras)
+    return out or [{"id": m, "name": m} for m in TOKENPLUS_MODEL_SUGGESTIONS]
 
 
 def normalize_openai_base_url(url: Optional[str]) -> Optional[str]:
@@ -310,7 +369,9 @@ def list_tokenplus_models_sync() -> List[Dict[str, str]]:
                 mid = str(item.get("id") or item.get("name") or "")
                 if mid:
                     out.append({"id": mid, "name": str(item.get("name") or mid)})
-        return out or [{"id": m, "name": m} for m in TOKENPLUS_MODEL_SUGGESTIONS]
+        return prioritize_tokenplus_models(out) if out else [
+            {"id": m, "name": m} for m in TOKENPLUS_MODEL_SUGGESTIONS
+        ]
     except Exception as exc:
         cp_logger.warning(f"TokenPlus model list failed ({url}): {exc}")
         return [{"id": m, "name": m} for m in TOKENPLUS_MODEL_SUGGESTIONS]

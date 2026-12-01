@@ -30,15 +30,24 @@ type DirectVendor = 'openai' | 'anthropic' | 'google';
 
 const DIRECT_VENDORS: { id: DirectVendor; label: string; modelHint: string }[] = [
   { id: 'openai', label: 'OpenAI', modelHint: 'gpt-4o-mini' },
-  { id: 'anthropic', label: 'Anthropic', modelHint: 'claude-sonnet-4-20250514' },
-  { id: 'google', label: 'Google Gemini', modelHint: 'gemini-2.0-flash' },
+  { id: 'anthropic', label: 'Anthropic', modelHint: 'claude-sonnet-4-6' },
+  { id: 'google', label: 'Google Gemini', modelHint: 'gemini-2.5-flash' },
 ];
 
+/** Matches backend DIRECT_VENDOR_MODEL_SUGGESTIONS / TokenPlus common chat models. */
 const FALLBACK_DIRECT_MODELS: Record<DirectVendor, string[]> = {
-  openai: ['gpt-4o', 'gpt-4o-mini', 'gpt-4.1-mini'],
-  anthropic: ['claude-sonnet-4-20250514', 'claude-3-5-sonnet-20241022'],
-  google: ['gemini-2.0-flash', 'gemini-2.5-pro'],
+  openai: ['gpt-4o-mini', 'gpt-4o', 'gpt-5-mini', 'o3'],
+  anthropic: ['claude-sonnet-4-6', 'claude-sonnet-4-5', 'claude-haiku-4-5', 'claude-opus-4-6'],
+  google: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.5-flash-lite', 'gemini-3.5-flash'],
 };
+
+const FALLBACK_GATEWAY_MODELS = [
+  'gpt-4o-mini',
+  'gpt-4o',
+  'claude-sonnet-4-6',
+  'gemini-2.5-flash',
+  'deepseek-v4-flash',
+];
 
 const LlmProviderSettings: React.FC = () => {
   const [loading, setLoading] = useState(true);
@@ -53,7 +62,7 @@ const LlmProviderSettings: React.FC = () => {
   const [gatewayApiKey, setGatewayApiKey] = useState('');
   const [directApiKey, setDirectApiKey] = useState('');
   const [baseUrl, setBaseUrl] = useState('https://tokenplus.net/v1');
-  const [chatModel, setChatModel] = useState('deepseek-v4-flash');
+  const [chatModel, setChatModel] = useState('gpt-4o-mini');
   const [embeddingModel, setEmbeddingModel] = useState('text-embedding-3-small');
   const [keyConfigured, setKeyConfigured] = useState(false);
   const [directKeys, setDirectKeys] = useState<Record<DirectVendor, boolean>>({
@@ -64,8 +73,8 @@ const LlmProviderSettings: React.FC = () => {
   const [models, setModels] = useState<{ id: string; name: string }[]>([]);
   const [directModelsByVendor, setDirectModelsByVendor] = useState<Record<DirectVendor, string>>({
     openai: 'gpt-4o-mini',
-    anthropic: 'claude-sonnet-4-20250514',
-    google: 'gemini-2.0-flash',
+    anthropic: 'claude-sonnet-4-6',
+    google: 'gemini-2.5-flash',
   });
   const [directModelSuggestions, setDirectModelSuggestions] = useState<Record<DirectVendor, string[]>>(
     FALLBACK_DIRECT_MODELS,
@@ -94,7 +103,7 @@ const LlmProviderSettings: React.FC = () => {
       setChatModel(
         mode === 'direct'
           ? cfg.direct_chat_models?.[cfg.direct_vendor] || cfg.chat_model || 'gpt-4o-mini'
-          : cfg.chat_model || 'deepseek-v4-flash',
+          : cfg.chat_model || 'gpt-4o-mini',
       );
       setEmbeddingModel(cfg.embedding_model || 'text-embedding-3-small');
       setBaseUrl(cfg.base_url || 'https://tokenplus.net/v1');
@@ -200,7 +209,11 @@ const LlmProviderSettings: React.FC = () => {
 
   const modelOptions =
     connectionMode === 'gateway'
-      ? [...new Set([chatModel, ...models.map((m) => m.id)].filter(Boolean))]
+      ? [
+          ...new Set(
+            [chatModel, ...FALLBACK_GATEWAY_MODELS, ...models.map((m) => m.id)].filter(Boolean),
+          ),
+        ]
       : [
           ...new Set([
             chatModel,
