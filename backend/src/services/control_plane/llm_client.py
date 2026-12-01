@@ -126,6 +126,9 @@ class LLMClient:
             "messages": messages,
             "max_tokens": max_tokens,
             "temperature": temperature,
+            # TokenPlus (and some gateways) default to SSE; the SDK then returns
+            # a raw string instead of ChatCompletion and breaks _parse_response.
+            "stream": False,
         }
         if tools:
             kwargs["tools"] = tools
