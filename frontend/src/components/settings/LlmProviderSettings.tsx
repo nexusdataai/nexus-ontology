@@ -27,6 +27,12 @@ const DIRECT_VENDORS: { id: DirectVendor; label: string; modelHint: string }[] =
   { id: 'google', label: 'Google Gemini', modelHint: 'gemini-2.0-flash' },
 ];
 
+const FALLBACK_DIRECT_MODELS: Record<DirectVendor, string[]> = {
+  openai: ['gpt-4o', 'gpt-4o-mini', 'gpt-4.1-mini'],
+  anthropic: ['claude-sonnet-4-20250514', 'claude-3-5-sonnet-20241022'],
+  google: ['gemini-2.0-flash', 'gemini-2.5-pro'],
+};
+
 const LlmProviderSettings: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -49,6 +55,14 @@ const LlmProviderSettings: React.FC = () => {
     google: false,
   });
   const [models, setModels] = useState<{ id: string; name: string }[]>([]);
+  const [directModelsByVendor, setDirectModelsByVendor] = useState<Record<DirectVendor, string>>({
+    openai: 'gpt-4o-mini',
+    anthropic: 'claude-sonnet-4-20250514',
+    google: 'gemini-2.0-flash',
+  });
+  const [directModelSuggestions, setDirectModelSuggestions] = useState<Record<DirectVendor, string[]>>(
+    FALLBACK_DIRECT_MODELS,
+  );
 
   const load = useCallback(async () => {
     try {
@@ -63,7 +77,18 @@ const LlmProviderSettings: React.FC = () => {
       setConnectionMode((cfg.connection_mode as ConnectionMode) || 'gateway');
       setDirectVendor((cfg.direct_vendor as DirectVendor) || 'openai');
       setDirectKeys(cfg.direct_keys_configured ?? directKeys);
-      setChatModel(cfg.chat_model || 'deepseek-v4-flash');
+      if (cfg.direct_chat_models) {
+        setDirectModelsByVendor((prev) => ({ ...prev, ...cfg.direct_chat_models }));
+      }
+      if (cfg.model_suggestions?.direct) {
+        setDirectModelSuggestions((prev) => ({ ...prev, ...cfg.model_suggestions!.direct! }));
+      }
+      const mode = (cfg.connection_mode as ConnectionMode) || 'gateway';
+      setChatModel(
+        mode === 'direct'
+          ? cfg.direct_chat_models?.[cfg.direct_vendor] || cfg.chat_model || 'gpt-4o-mini'
+          : cfg.chat_model || 'deepseek-v4-flash',
+      );
       setEmbeddingModel(cfg.embedding_model || 'text-embedding-3-small');
       setBaseUrl(cfg.base_url || 'https://tokenplus.net/v1');
 
@@ -130,11 +155,10 @@ const LlmProviderSettings: React.FC = () => {
         if (gatewayApiKey.trim()) patch.api_key = gatewayApiKey.trim();
         await ssmConfigService.updateSecret('llm-gateway', patch);
       } else {
-        const patch: Record<string, string> = {};
+        const patch: Record<string, string> = { chat_model: chatModel.trim() };
         if (directApiKey.trim()) patch.api_key = directApiKey.trim();
-        if (Object.keys(patch).length > 0) {
-          await ssmConfigService.updateSecret(`llm-direct-${directVendor}`, patch);
-        }
+        await ssmConfigService.updateSecret(`llm-direct-${directVendor}`, patch);
+        setDirectModelsByVendor((prev) => ({ ...prev, [directVendor]: chatModel.trim() }));
       }
 
       setGatewayApiKey('');
@@ -170,17 +194,30 @@ const LlmProviderSettings: React.FC = () => {
   const modelOptions =
     connectionMode === 'gateway'
       ? [...new Set([chatModel, ...models.map((m) => m.id)].filter(Boolean))]
-      : [chatModel];
+      : [
+          ...new Set([
+            chatModel,
+            ...(directModelSuggestions[directVendor] ?? []),
+            directModelsByVendor[directVendor],
+          ].filter(Boolean)),
+        ];
 
   const activeDirectKey = directKeys[directVendor];
+
+  const onDirectVendorChange = (v: DirectVendor) => {
+    setDirectVendor(v);
+    setChatModel(directModelsByVendor[v] || DIRECT_VENDORS.find((d) => d.id === v)?.modelHint || chatModel);
+    setDirectApiKey('');
+  };
 
   return (
     <div className="space-y-6">
       <header>
         <h2 className="text-xl font-medium tracking-tight text-foreground">Language model</h2>
         <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
-          Journeys, Copilot, and the Knowledge Processor read these defaults. API keys are not shown on
-          the Secrets page — only here. GitHub, Webex, and platform keys stay under Secrets.
+          Choose <strong className="font-medium text-foreground">TokenPlus</strong> (base URL + API key + model) or{' '}
+          <strong className="font-medium text-foreground">direct</strong> vendor keys (OpenAI, Anthropic, Gemini) with a
+          model per vendor. Nothing LLM-related appears on the Secrets tab.
         </p>
       </header>
 
@@ -202,7 +239,7 @@ const LlmProviderSettings: React.FC = () => {
         <p className="text-sm text-muted-foreground">Loading…</p>
       ) : (
         <div className="max-w-xl space-y-5">
-          <Field label="How to connect" hint="Gateway = TokenPlus today; direct = your vendor account">
+          <Field label="Connection" hint="TokenPlus gateway vs direct calls to OpenAI, Anthropic, or Google">
             <Select value={connectionMode} onValueChange={(v) => setConnectionMode(v as ConnectionMode)}>
               <SelectTrigger className="w-full">
                 <SelectValue />
@@ -258,7 +295,7 @@ const LlmProviderSettings: React.FC = () => {
           ) : (
             <>
               <Field label="Vendor">
-                <Select value={directVendor} onValueChange={(v) => setDirectVendor(v as DirectVendor)}>
+                <Select value={directVendor} onValueChange={(v) => onDirectVendorChange(v as DirectVendor)}>
                   <SelectTrigger className="w-full">
                     <SelectValue />
                   </SelectTrigger>
@@ -290,9 +327,26 @@ const LlmProviderSettings: React.FC = () => {
               </Field>
               <Field
                 label="Chat model"
-                hint={`e.g. ${DIRECT_VENDORS.find((v) => v.id === directVendor)?.modelHint}`}
+                hint={`Saved per vendor — e.g. ${DIRECT_VENDORS.find((v) => v.id === directVendor)?.modelHint}`}
               >
-                <Input value={chatModel} onChange={(e) => setChatModel(e.target.value)} className="font-mono text-sm" />
+                <Select value={chatModel} onValueChange={setChatModel}>
+                  <SelectTrigger className="w-full font-mono text-sm">
+                    <SelectValue placeholder="Select model" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {modelOptions.map((id) => (
+                      <SelectItem key={id} value={id} className="font-mono text-sm">
+                        {id}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <Input
+                  className="mt-2 font-mono text-sm"
+                  value={chatModel}
+                  onChange={(e) => setChatModel(e.target.value)}
+                  placeholder="Or type a model id"
+                />
               </Field>
             </>
           )}

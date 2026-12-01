@@ -568,8 +568,7 @@ class ConfigProvider:
         """
         Get LLM API key (OpenAI, TokenPlus, or other OpenAI-compatible gateway).
 
-        Delegates to ``llm_settings`` so Settings → Secrets ``llm-provider``
-        and TokenPlus keys work without a separate ``openai`` secret.
+        Delegates to ``llm_settings`` (Settings → Language model secrets).
         """
         try:
             from src.services.control_plane.llm_settings import get_llm_api_key

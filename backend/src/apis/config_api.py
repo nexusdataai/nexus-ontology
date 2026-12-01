@@ -513,9 +513,12 @@ async def get_llm_config(_: bool = Depends(require_admin)):
     """Current LLM gateway settings (no secret values)."""
     try:
         from src.services.control_plane.llm_settings import (
+            DIRECT_VENDOR_MODEL_SUGGESTIONS,
+            TOKENPLUS_MODEL_SUGGESTIONS,
             direct_vendor_key_configured,
             get_chat_model,
             get_connection_mode,
+            get_direct_chat_models,
             get_direct_vendor,
             get_embedding_model,
             get_gateway_kind,
@@ -531,6 +534,7 @@ async def get_llm_config(_: bool = Depends(require_admin)):
             "direct_vendor": get_direct_vendor(),
             "provider": get_llm_provider(),
             "chat_model": get_chat_model(),
+            "direct_chat_models": get_direct_chat_models(),
             "embedding_model": get_embedding_model(),
             "base_url": get_llm_base_url(),
             "api_key_configured": bool(get_llm_api_key()),
@@ -538,6 +542,10 @@ async def get_llm_config(_: bool = Depends(require_admin)):
                 "openai": direct_vendor_key_configured("openai"),
                 "anthropic": direct_vendor_key_configured("anthropic"),
                 "google": direct_vendor_key_configured("google"),
+            },
+            "model_suggestions": {
+                "gateway": TOKENPLUS_MODEL_SUGGESTIONS,
+                "direct": DIRECT_VENDOR_MODEL_SUGGESTIONS,
             },
         }
     except Exception as e:

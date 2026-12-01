@@ -20,7 +20,7 @@ import {
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Icon } from '@/components/ds/Icon';
-import { InlineError } from '@/components/ds/kit';
+import { Field, InlineError } from '@/components/ds/kit';
 import { EmptyState } from '@/components/ds/primitives';
 import { SystemLogo, resolveSystem } from '@/components/ds/SystemLogo';
 import { cn } from '@/lib/utils';
@@ -68,6 +68,9 @@ const SystemSettings: React.FC = () => {
   const [llmModels, setLlmModels] = useState<{ id: string; name: string }[]>([]);
   // Which group is shown on the right (view state only).
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
+  const [platformApiKey, setPlatformApiKey] = useState('');
+  const [platformApiKeySet, setPlatformApiKeySet] = useState(false);
+  const [savingPlatformKey, setSavingPlatformKey] = useState(false);
 
   // Fetch parameters and environment info
   const fetchParameters = useCallback(async () => {
@@ -99,6 +102,9 @@ const SystemSettings: React.FC = () => {
         };
       });
       setCategoryStates(states);
+
+      const apiKeys = await ssmConfigService.getSecret('api-keys').catch(() => null);
+      setPlatformApiKeySet(Boolean(apiKeys?.exists));
     } catch (err) {
       console.error('Failed to fetch parameters:', err);
       setError('Failed to fetch system parameters. Backend may be unavailable.');
@@ -207,6 +213,27 @@ const SystemSettings: React.FC = () => {
   };
 
   // Invalidate cache
+  const handleSavePlatformApiKey = async () => {
+    if (!platformApiKey.trim()) {
+      setError('Enter a platform API key to save.');
+      return;
+    }
+    setSavingPlatformKey(true);
+    setError(null);
+    try {
+      await ssmConfigService.updateSecret('api-keys', { API_KEY: platformApiKey.trim() });
+      setPlatformApiKey('');
+      setPlatformApiKeySet(true);
+      setSuccess('Platform API key saved.');
+      setTimeout(() => setSuccess(null), 4000);
+    } catch (err) {
+      console.error(err);
+      setError('Failed to save platform API key.');
+    } finally {
+      setSavingPlatformKey(false);
+    }
+  };
+
   const handleInvalidateCache = async () => {
     setInvalidatingCache(true);
     setError(null);
@@ -344,7 +371,9 @@ const SystemSettings: React.FC = () => {
     }
   };
 
-  const categories = parameters ? Object.entries(parameters.categories).filter(([name]) => categoryStates[name]) : [];
+  const categories = parameters
+    ? Object.entries(parameters.categories).filter(([name]) => categoryStates[name] && name !== 'llm')
+    : [];
   const openByDefault = categories.find(([name]) => categoryStates[name]?.isOpen)?.[0];
   const selected =
     selectedCategory && categories.some(([name]) => name === selectedCategory)
@@ -392,6 +421,29 @@ const SystemSettings: React.FC = () => {
       </header>
 
       {error && <InlineError onRetry={parameters ? undefined : fetchParameters}>{error}</InlineError>}
+
+      <section className="max-w-xl space-y-3 rounded-xl border border-border bg-surface-2/40 p-4">
+        <div>
+          <h3 className="text-sm font-medium text-foreground">Platform API key</h3>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Authenticates HTTP clients to this Nexus API (<span className="font-mono text-xs">X-API-Key</span>). This is
+            not your TokenPlus or OpenAI key — set those under Language model.
+          </p>
+        </div>
+        <Field label="API key" hint={platformApiKeySet ? 'Leave blank unless rotating; a key is already stored' : 'Required for API access'}>
+          <Input
+            type="password"
+            autoComplete="off"
+            value={platformApiKey}
+            onChange={(e) => setPlatformApiKey(e.target.value)}
+            placeholder={platformApiKeySet ? '••••••••' : 'Generate and paste a key'}
+            className="font-mono"
+          />
+        </Field>
+        <Button type="button" size="sm" onClick={() => void handleSavePlatformApiKey()} disabled={savingPlatformKey || !platformApiKey.trim()}>
+          {savingPlatformKey ? 'Saving…' : 'Save platform key'}
+        </Button>
+      </section>
 
       {success && (
         <p role="status" className="flex items-center gap-2 text-sm text-foreground">

@@ -260,10 +260,15 @@ export interface LlmConfigResponse {
   direct_vendor: string;
   provider: string;
   chat_model: string;
+  direct_chat_models?: Record<string, string>;
   embedding_model: string;
   base_url: string | null;
   api_key_configured: boolean;
   direct_keys_configured: Record<string, boolean>;
+  model_suggestions?: {
+    gateway?: string[];
+    direct?: Record<string, string[]>;
+  };
 }
 
 export async function getLlmConfig(): Promise<LlmConfigResponse> {

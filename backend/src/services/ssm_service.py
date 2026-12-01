@@ -446,10 +446,11 @@ PARAMETER_CATEGORIES = {
 
 SECRETS_SCHEMA = {
     "api-keys": {
-        "label": "API Keys",
-        "description": "Gateway authentication keys",
+        "label": "Platform API key",
+        "description": "HTTP ingress authentication (X-API-Key) — not the LLM. Edit under Settings → System.",
         "keys": ["API_KEY"],
-        "managed_by": None  # Managed directly
+        "managed_by": "system",
+        "hide_in_secrets_list": True,
     },
     "llm-gateway": {
         "label": "LLM gateway (TokenPlus)",
@@ -461,21 +462,21 @@ SECRETS_SCHEMA = {
     "llm-direct-openai": {
         "label": "Direct OpenAI key",
         "description": "Managed in Settings → Language model",
-        "keys": ["api_key"],
+        "keys": ["api_key", "chat_model"],
         "managed_by": "language-model",
         "hide_in_secrets_list": True,
     },
     "llm-direct-anthropic": {
         "label": "Direct Anthropic key",
         "description": "Managed in Settings → Language model",
-        "keys": ["api_key"],
+        "keys": ["api_key", "chat_model"],
         "managed_by": "language-model",
         "hide_in_secrets_list": True,
     },
     "llm-direct-google": {
-        "label": "Direct Google key",
+        "label": "Direct Google (Gemini) key",
         "description": "Managed in Settings → Language model",
-        "keys": ["api_key"],
+        "keys": ["api_key", "chat_model"],
         "managed_by": "language-model",
         "hide_in_secrets_list": True,
     },
@@ -490,12 +491,6 @@ SECRETS_SCHEMA = {
         "description": "Webex Contact Center tokens",
         "keys": ["WXCC_SIM_TOKEN"],
         "managed_by": "webex-connector"  # Managed via Webex Connector
-    },
-    "anthropic": {
-        "label": "Anthropic (legacy store)",
-        "description": "Prefer Settings → Language model for direct Anthropic. Optional legacy keys.",
-        "keys": ["CLAUDE_API_KEY", "ANTHROPIC_API_KEY"],
-        "managed_by": None
     },
     "github": {
         "label": "GitHub",
@@ -902,7 +897,7 @@ class SSMService:
         
         # Connectors own their secrets; LLM credentials are edited in Language model but use this API.
         managed = secret_info.get("managed_by")
-        if managed and managed not in ("language-model",):
+        if managed and managed not in ("language-model", "system"):
             raise ValueError(f"Secret '{name}' is managed by {managed}. Please use that component to update it.")
         
         full_name = self._get_secret_name(name)
@@ -924,9 +919,9 @@ class SSMService:
             self.secrets_loader.clear_cache()
 
             key_val = values.get("api_key") or values.get("OPENAI_API_KEY") or values.get("TOKENPLUS_API_KEY")
-            if key_val and name in ("llm-gateway", "llm-provider", "llm-direct-openai"):
+            if key_val and name == "llm-direct-openai":
                 os.environ["OPENAI_API_KEY"] = key_val
-            if key_val and name in ("llm-gateway", "llm-provider"):
+            if key_val and name == "llm-gateway":
                 os.environ["TOKENPLUS_API_KEY"] = key_val
 
             logger.info(f"Secret {full_name} updated by {user}")

@@ -34,8 +34,6 @@ GatewayKind = Literal["tokenplus"]
 cp_logger = logger.bind(component="control-plane")
 
 GATEWAY_SECRET = "llm-gateway"
-LEGACY_GATEWAY_SECRETS = ("llm-provider",)
-LEGACY_OPENAI_SECRET = "openai"
 
 DIRECT_SECRET_PREFIX = "llm-direct"
 
@@ -64,6 +62,16 @@ TOKENPLUS_MODEL_SUGGESTIONS: List[str] = [
     "gpt-4o-mini",
     "claude-sonnet-4-6",
 ]
+
+DIRECT_VENDOR_MODEL_SUGGESTIONS: Dict[str, List[str]] = {
+    "openai": ["gpt-4o", "gpt-4o-mini", "gpt-4.1-mini", "o3-mini"],
+    "anthropic": [
+        "claude-sonnet-4-20250514",
+        "claude-3-5-sonnet-20241022",
+        "claude-3-5-haiku-20241022",
+    ],
+    "google": ["gemini-2.0-flash", "gemini-2.5-pro", "gemini-2.5-flash"],
+}
 
 
 def normalize_openai_base_url(url: Optional[str]) -> Optional[str]:
@@ -148,12 +156,6 @@ def get_connection_mode() -> ConnectionMode:
     v = _env("LLM_CONNECTION_MODE") or _ssm_param("llm/connection-mode")
     if v.lower() in ("direct", "gateway"):
         return v.lower()  # type: ignore[return-value]
-    # Legacy: llm/provider tokenplus → gateway
-    legacy = (_ssm_param("llm/provider") or _env("LLM_PROVIDER")).lower()
-    if legacy in ("tokenplus", "custom"):
-        return "gateway"
-    if legacy == "openai":
-        return "direct"
     return "gateway"
 
 
@@ -177,14 +179,7 @@ def get_llm_provider() -> str:
 
 
 def _gateway_secret_data() -> Dict[str, Any]:
-    data = _read_secret_json(GATEWAY_SECRET)
-    if data:
-        return data
-    for leg in LEGACY_GATEWAY_SECRETS:
-        data = _read_secret_json(leg)
-        if data:
-            return data
-    return {}
+    return _read_secret_json(GATEWAY_SECRET)
 
 
 def _direct_secret_data(vendor: str) -> Dict[str, Any]:
@@ -197,10 +192,7 @@ def get_llm_api_key() -> Optional[str]:
         key = _env("TOKENPLUS_API_KEY", "LLM_API_KEY")
         if key:
             return key
-        key = _key_from_mapping(_gateway_secret_data())
-        if key:
-            return key
-        return _key_from_mapping(_read_secret_json(LEGACY_OPENAI_SECRET))
+        return _key_from_mapping(_gateway_secret_data()) or None
     vendor = get_direct_vendor()
     if vendor == "openai":
         key = _env("OPENAI_API_KEY")
@@ -210,12 +202,7 @@ def get_llm_api_key() -> Optional[str]:
         key = _env("GOOGLE_API_KEY", "GEMINI_API_KEY")
     if key:
         return key
-    key = _key_from_mapping(_direct_secret_data(vendor))
-    if key:
-        return key
-    if vendor == "openai":
-        return _key_from_mapping(_read_secret_json(LEGACY_OPENAI_SECRET))
-    return None
+    return _key_from_mapping(_direct_secret_data(vendor)) or None
 
 
 def get_llm_base_url() -> Optional[str]:
@@ -245,7 +232,31 @@ def get_llm_base_url() -> Optional[str]:
     return None
 
 
+def get_direct_chat_model(vendor: Optional[str] = None) -> str:
+    vname = vendor or get_direct_vendor()
+    data = _direct_secret_data(vname)
+    for key in ("chat_model", "model"):
+        stored = str(data.get(key) or "").strip()
+        if stored:
+            return stored
+    if vname == get_direct_vendor():
+        env_model = _env("LLM_CHAT_MODEL", "OPENAI_MODEL")
+        if env_model:
+            return env_model
+        ssm_model = _ssm_param("llm/chat-model")
+        if ssm_model:
+            return ssm_model
+    return DIRECT_VENDOR_DEFAULT_MODEL.get(vname, DEFAULT_DIRECT_CHAT_MODEL)
+
+
+def get_direct_chat_models() -> Dict[str, str]:
+    return {v: get_direct_chat_model(v) for v in DIRECT_VENDOR_DEFAULT_MODEL}
+
+
 def get_chat_model() -> str:
+    if get_connection_mode() == "direct":
+        return get_direct_chat_model()
+
     for src in (
         lambda: _env("LLM_CHAT_MODEL", "OPENAI_MODEL"),
         lambda: str(_gateway_secret_data().get("chat_model") or "").strip(),
@@ -257,9 +268,7 @@ def get_chat_model() -> str:
     v = _ssm_param("llm/chat-model")
     if v:
         return v
-    if get_connection_mode() == "gateway":
-        return DEFAULT_GATEWAY_CHAT_MODEL
-    return DIRECT_VENDOR_DEFAULT_MODEL.get(get_direct_vendor(), DEFAULT_DIRECT_CHAT_MODEL)
+    return DEFAULT_GATEWAY_CHAT_MODEL
 
 
 def get_embedding_model() -> str:
@@ -308,9 +317,13 @@ def list_tokenplus_models_sync() -> List[Dict[str, str]]:
 
 
 def direct_vendor_key_configured(vendor: str) -> bool:
-    return bool(_key_from_mapping(_direct_secret_data(vendor)) or (
-        vendor == "openai" and _key_from_mapping(_read_secret_json(LEGACY_OPENAI_SECRET))
-    ))
+    if _key_from_mapping(_direct_secret_data(vendor)):
+        return True
+    if vendor == "openai":
+        return bool(_env("OPENAI_API_KEY"))
+    if vendor == "anthropic":
+        return bool(_env("ANTHROPIC_API_KEY"))
+    return bool(_env("GOOGLE_API_KEY", "GEMINI_API_KEY"))
 
 
 def _get_openai_key() -> Optional[str]:

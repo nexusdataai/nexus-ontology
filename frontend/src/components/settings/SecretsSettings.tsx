@@ -226,9 +226,10 @@ const SecretsSettings: React.FC = () => {
       <p className="flex items-start gap-2 text-sm text-muted-foreground">
         <Icon name="info" className="mt-0.5 h-4 w-4 shrink-0 text-subtle-foreground" />
         <span className="max-w-3xl">
-          Values are never shown in full. LLM and TokenPlus keys are configured under{' '}
-          <strong className="font-medium text-foreground">Language model</strong> only — not here. This page is for
-          GitHub, Webex, licence, and platform keys.
+          Values are never shown in full. TokenPlus and vendor LLM keys live under{' '}
+          <strong className="font-medium text-foreground">Language model</strong>; the HTTP{' '}
+          <strong className="font-medium text-foreground">platform API key</strong> is under{' '}
+          <strong className="font-medium text-foreground">System</strong>. Here: GitHub, Webex, and licence only.
         </span>
       </p>
 
