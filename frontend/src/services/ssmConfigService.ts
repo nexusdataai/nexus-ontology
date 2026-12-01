@@ -255,11 +255,15 @@ export async function getLlmModels(): Promise<LlmModelsResponse> {
 }
 
 export interface LlmConfigResponse {
+  connection_mode: 'gateway' | 'direct';
+  gateway: string;
+  direct_vendor: string;
   provider: string;
   chat_model: string;
   embedding_model: string;
   base_url: string | null;
   api_key_configured: boolean;
+  direct_keys_configured: Record<string, boolean>;
 }
 
 export async function getLlmConfig(): Promise<LlmConfigResponse> {

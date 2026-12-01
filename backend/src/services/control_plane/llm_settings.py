@@ -1,16 +1,18 @@
 """
-Shared LLM configuration: API key, OpenAI-compatible base URL, and chat model.
+Shared LLM configuration for Copilot, journeys, and Knowledge Processor.
 
-Supports OpenAI, TokenPlus (https://tokenplus.net), and other OpenAI-compatible
-gateways. Keys may live in environment variables, the ``llm-provider`` secret
-(Settings → Secrets), or the legacy ``openai`` secret.
+Two connection modes (Settings → Language model):
+  - gateway — TokenPlus or another OpenAI-compatible API (base URL + key + model)
+  - direct  — Vendor API keys (OpenAI, Anthropic, Google) via the OpenAI SDK where supported
+
+Credentials live in Secrets Manager only; they are edited in Language model, not Secrets.
 """
 
 from __future__ import annotations
 
 import json
 import os
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from loguru import logger
 
@@ -25,13 +27,35 @@ except ImportError:
     def is_aws_environment() -> bool:  # type: ignore
         return bool(os.getenv("AWS_EXECUTION_ENV") or os.getenv("ECS_CONTAINER_METADATA_URI"))
 
+ConnectionMode = Literal["gateway", "direct"]
+DirectVendor = Literal["openai", "anthropic", "google"]
+GatewayKind = Literal["tokenplus"]
+
 cp_logger = logger.bind(component="control-plane")
 
-DEFAULT_CHAT_MODEL = "deepseek-v4-flash"
-DEFAULT_OPENAI_CHAT_MODEL = "gpt-4o-mini"
+GATEWAY_SECRET = "llm-gateway"
+LEGACY_GATEWAY_SECRETS = ("llm-provider",)
+LEGACY_OPENAI_SECRET = "openai"
+
+DIRECT_SECRET_PREFIX = "llm-direct"
+
+DEFAULT_GATEWAY_CHAT_MODEL = "deepseek-v4-flash"
+DEFAULT_DIRECT_CHAT_MODEL = "gpt-4o-mini"
 TOKENPLUS_DEFAULT_BASE = "https://tokenplus.net/v1"
 
-# Fallback when /v1/models cannot be called (offline dev, missing key).
+DIRECT_VENDOR_DEFAULT_MODEL: Dict[str, str] = {
+    "openai": "gpt-4o-mini",
+    "anthropic": "claude-sonnet-4-20250514",
+    "google": "gemini-2.0-flash",
+}
+
+# OpenAI Python SDK base_url when calling vendors directly (where supported).
+DIRECT_VENDOR_BASE_URL: Dict[str, Optional[str]] = {
+    "openai": None,
+    "google": "https://generativelanguage.googleapis.com/v1beta/openai/",
+    "anthropic": None,
+}
+
 TOKENPLUS_MODEL_SUGGESTIONS: List[str] = [
     "deepseek-v4-flash",
     "deepseek-v4-pro",
@@ -71,14 +95,12 @@ def _load_secrets_loader():
 
 
 def _read_secret_json(secret_suffix: str) -> Dict[str, Any]:
-    """Load a JSON secret from env-specific Secrets Manager paths."""
     use_sm = (
         os.getenv("USE_LOCALSTACK", "").lower() == "true"
         or is_aws_environment()
         or os.getenv("ENVIRONMENT", "local") != "local"
     )
     if not use_sm and not os.getenv("USE_LOCALSTACK"):
-        # Local dev: optional inline JSON in env
         raw = os.getenv(f"SECRET_{secret_suffix.upper().replace('-', '_')}", "")
         if raw.startswith("{"):
             try:
@@ -108,118 +130,145 @@ def _read_secret_json(secret_suffix: str) -> Dict[str, Any]:
 
 
 def _key_from_mapping(data: Dict[str, Any]) -> str:
-    for k in ("api_key", "API_KEY", "OPENAI_API_KEY", "TOKENPLUS_API_KEY", "apiKey"):
+    for k in ("api_key", "API_KEY", "OPENAI_API_KEY", "TOKENPLUS_API_KEY", "ANTHROPIC_API_KEY", "apiKey"):
         v = data.get(k)
         if isinstance(v, str) and v.strip():
             return v.strip()
     return ""
 
 
-def get_llm_provider() -> str:
-    """openai | tokenplus | custom"""
-    v = _env("LLM_PROVIDER")
-    if v:
-        return v.lower()
+def _ssm_param(key: str) -> str:
     try:
-        cfg = get_config()
-        v = (cfg._get_ssm_param("llm/provider") or "").strip().lower()  # type: ignore[attr-defined]
-        if v:
-            return v
+        return (get_config()._get_ssm_param(key) or "").strip()  # type: ignore[attr-defined]
     except Exception:
-        pass
-    # Infer TokenPlus from base URL or key env name
-    if _env("TOKENPLUS_API_KEY"):
-        return "tokenplus"
-    base = _env("OPENAI_BASE_URL", "LLM_BASE_URL")
-    if "tokenplus" in base.lower():
-        return "tokenplus"
-    llm_secret = _read_secret_json("llm-provider")
-    secret_base = str(llm_secret.get("base_url") or "").lower()
-    if "tokenplus" in secret_base:
-        return "tokenplus"
+        return ""
+
+
+def get_connection_mode() -> ConnectionMode:
+    v = _env("LLM_CONNECTION_MODE") or _ssm_param("llm/connection-mode")
+    if v.lower() in ("direct", "gateway"):
+        return v.lower()  # type: ignore[return-value]
+    # Legacy: llm/provider tokenplus → gateway
+    legacy = (_ssm_param("llm/provider") or _env("LLM_PROVIDER")).lower()
+    if legacy in ("tokenplus", "custom"):
+        return "gateway"
+    if legacy == "openai":
+        return "direct"
+    return "gateway"
+
+
+def get_gateway_kind() -> GatewayKind:
+    v = _ssm_param("llm/gateway") or _env("LLM_GATEWAY") or "tokenplus"
+    return "tokenplus" if v.lower() == "tokenplus" else "tokenplus"
+
+
+def get_direct_vendor() -> DirectVendor:
+    v = _env("LLM_DIRECT_VENDOR") or _ssm_param("llm/direct-vendor")
+    if v.lower() in ("openai", "anthropic", "google"):
+        return v.lower()  # type: ignore[return-value]
     return "openai"
 
 
-def get_llm_api_key() -> Optional[str]:
-    """Resolve the chat-completions API key (fresh on every call for rotation)."""
-    key = _env("TOKENPLUS_API_KEY", "OPENAI_API_KEY", "LLM_API_KEY")
-    if key:
-        return key
+def get_llm_provider() -> str:
+    """Summary string for APIs (gateway kind or direct vendor)."""
+    if get_connection_mode() == "direct":
+        return get_direct_vendor()
+    return get_gateway_kind()
 
-    for suffix in ("llm-provider", "openai"):
-        key = _key_from_mapping(_read_secret_json(suffix))
+
+def _gateway_secret_data() -> Dict[str, Any]:
+    data = _read_secret_json(GATEWAY_SECRET)
+    if data:
+        return data
+    for leg in LEGACY_GATEWAY_SECRETS:
+        data = _read_secret_json(leg)
+        if data:
+            return data
+    return {}
+
+
+def _direct_secret_data(vendor: str) -> Dict[str, Any]:
+    return _read_secret_json(f"{DIRECT_SECRET_PREFIX}-{vendor}")
+
+
+def get_llm_api_key() -> Optional[str]:
+    mode = get_connection_mode()
+    if mode == "gateway":
+        key = _env("TOKENPLUS_API_KEY", "LLM_API_KEY")
         if key:
             return key
-
+        key = _key_from_mapping(_gateway_secret_data())
+        if key:
+            return key
+        return _key_from_mapping(_read_secret_json(LEGACY_OPENAI_SECRET))
+    vendor = get_direct_vendor()
+    if vendor == "openai":
+        key = _env("OPENAI_API_KEY")
+    elif vendor == "anthropic":
+        key = _env("ANTHROPIC_API_KEY")
+    else:
+        key = _env("GOOGLE_API_KEY", "GEMINI_API_KEY")
+    if key:
+        return key
+    key = _key_from_mapping(_direct_secret_data(vendor))
+    if key:
+        return key
+    if vendor == "openai":
+        return _key_from_mapping(_read_secret_json(LEGACY_OPENAI_SECRET))
     return None
 
 
 def get_llm_base_url() -> Optional[str]:
-    """OpenAI SDK ``base_url`` (must end with ``/v1`` for TokenPlus)."""
+    if get_connection_mode() == "direct":
+        vendor = get_direct_vendor()
+        override = _env("OPENAI_BASE_URL", "LLM_BASE_URL")
+        if override:
+            return normalize_openai_base_url(override)
+        base = DIRECT_VENDOR_BASE_URL.get(vendor)
+        return normalize_openai_base_url(base) if base else None
+
     explicit = _env("OPENAI_BASE_URL", "LLM_BASE_URL")
     if explicit:
         return normalize_openai_base_url(explicit)
 
-    llm_secret = _read_secret_json("llm-provider")
-    secret_base = str(llm_secret.get("base_url") or "").strip()
+    gw = _gateway_secret_data()
+    secret_base = str(gw.get("base_url") or "").strip()
     if secret_base:
         return normalize_openai_base_url(secret_base)
 
-    try:
-        cfg = get_config()
-        ssm_base = (cfg._get_ssm_param("llm/base-url") or "").strip()  # type: ignore[attr-defined]
-        if ssm_base:
-            return normalize_openai_base_url(ssm_base)
-    except Exception:
-        pass
+    ssm_base = _ssm_param("llm/base-url")
+    if ssm_base:
+        return normalize_openai_base_url(ssm_base)
 
-    provider = get_llm_provider()
-    if provider == "tokenplus":
+    if get_gateway_kind() == "tokenplus":
         return TOKENPLUS_DEFAULT_BASE
     return None
 
 
 def get_chat_model() -> str:
-    """Model id passed to chat/completions."""
     for src in (
         lambda: _env("LLM_CHAT_MODEL", "OPENAI_MODEL"),
-        lambda: str(_read_secret_json("llm-provider").get("chat_model") or "").strip(),
-        lambda: str(_read_secret_json("llm-provider").get("model") or "").strip(),
+        lambda: str(_gateway_secret_data().get("chat_model") or "").strip(),
+        lambda: str(_gateway_secret_data().get("model") or "").strip(),
     ):
-        try:
-            v = src()
-            if v:
-                return v
-        except Exception:
-            pass
-    try:
-        cfg = get_config()
-        v = (cfg._get_ssm_param("llm/chat-model") or "").strip()  # type: ignore[attr-defined]
+        v = src()
         if v:
             return v
-    except Exception:
-        pass
-    if get_llm_provider() == "tokenplus":
-        return DEFAULT_CHAT_MODEL
-    return DEFAULT_OPENAI_CHAT_MODEL
+    v = _ssm_param("llm/chat-model")
+    if v:
+        return v
+    if get_connection_mode() == "gateway":
+        return DEFAULT_GATEWAY_CHAT_MODEL
+    return DIRECT_VENDOR_DEFAULT_MODEL.get(get_direct_vendor(), DEFAULT_DIRECT_CHAT_MODEL)
 
 
 def get_embedding_model() -> str:
-    v = _env("LLM_EMBEDDING_MODEL", "OPENAI_EMBEDDING_MODEL")
-    if v:
-        return v
-    try:
-        cfg = get_config()
-        v = (cfg._get_ssm_param("llm/embedding-model") or "").strip()  # type: ignore[attr-defined]
-        if v:
-            return v
-    except Exception:
-        pass
-    return "text-embedding-3-small"
+    v = _env("LLM_EMBEDDING_MODEL", "OPENAI_EMBEDDING_MODEL") or _ssm_param("llm/embedding-model")
+    return v or "text-embedding-3-small"
 
 
 def openai_client_kwargs() -> Dict[str, Any]:
-    """Keyword arguments for ``openai.OpenAI(...)``."""
+    """Keyword arguments for ``openai.OpenAI(...)`` (gateway or direct)."""
     kwargs: Dict[str, Any] = {"api_key": get_llm_api_key()}
     base = get_llm_base_url()
     if base:
@@ -228,7 +277,9 @@ def openai_client_kwargs() -> Dict[str, Any]:
 
 
 def list_tokenplus_models_sync() -> List[Dict[str, str]]:
-    """Call GET /v1/models using the configured key and base URL."""
+    if get_connection_mode() != "gateway":
+        return [{"id": m, "name": m} for m in TOKENPLUS_MODEL_SUGGESTIONS]
+
     key = get_llm_api_key()
     if not key:
         return [{"id": m, "name": m} for m in TOKENPLUS_MODEL_SUGGESTIONS]
@@ -256,6 +307,11 @@ def list_tokenplus_models_sync() -> List[Dict[str, str]]:
         return [{"id": m, "name": m} for m in TOKENPLUS_MODEL_SUGGESTIONS]
 
 
-# Backward-compatible name used across the codebase/tests.
+def direct_vendor_key_configured(vendor: str) -> bool:
+    return bool(_key_from_mapping(_direct_secret_data(vendor)) or (
+        vendor == "openai" and _key_from_mapping(_read_secret_json(LEGACY_OPENAI_SECRET))
+    ))
+
+
 def _get_openai_key() -> Optional[str]:
     return get_llm_api_key()

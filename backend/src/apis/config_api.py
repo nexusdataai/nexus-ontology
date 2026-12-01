@@ -513,19 +513,32 @@ async def get_llm_config(_: bool = Depends(require_admin)):
     """Current LLM gateway settings (no secret values)."""
     try:
         from src.services.control_plane.llm_settings import (
+            direct_vendor_key_configured,
             get_chat_model,
+            get_connection_mode,
+            get_direct_vendor,
             get_embedding_model,
+            get_gateway_kind,
             get_llm_api_key,
             get_llm_base_url,
             get_llm_provider,
         )
 
+        mode = get_connection_mode()
         return {
+            "connection_mode": mode,
+            "gateway": get_gateway_kind(),
+            "direct_vendor": get_direct_vendor(),
             "provider": get_llm_provider(),
             "chat_model": get_chat_model(),
             "embedding_model": get_embedding_model(),
             "base_url": get_llm_base_url(),
             "api_key_configured": bool(get_llm_api_key()),
+            "direct_keys_configured": {
+                "openai": direct_vendor_key_configured("openai"),
+                "anthropic": direct_vendor_key_configured("anthropic"),
+                "google": direct_vendor_key_configured("google"),
+            },
         }
     except Exception as e:
         logger.error(f"Failed to read LLM config: {e}")
@@ -536,11 +549,19 @@ async def get_llm_config(_: bool = Depends(require_admin)):
 async def test_llm_connection(_: bool = Depends(require_admin)):
     """Send a minimal chat completion to verify provider, key, base URL, and model."""
     try:
-        from src.services.control_plane.llm_settings import get_chat_model, get_llm_api_key, get_llm_provider
+        from src.services.control_plane.llm_settings import (
+            get_chat_model,
+            get_connection_mode,
+            get_llm_api_key,
+            get_llm_provider,
+        )
         from src.services.control_plane.llm_client import get_llm_client
 
         if not get_llm_api_key():
-            raise HTTPException(status_code=400, detail="No API key configured. Add one under Model provider.")
+            raise HTTPException(
+                status_code=400,
+                detail="No API key configured. Set one under Settings → Language model.",
+            )
 
         client = get_llm_client()
         if not client.available:
@@ -553,6 +574,7 @@ async def test_llm_connection(_: bool = Depends(require_admin)):
         )
         return {
             "ok": True,
+            "connection_mode": get_connection_mode(),
             "provider": get_llm_provider(),
             "model": get_chat_model(),
             "reply": (result.get("content") or "").strip()[:200],

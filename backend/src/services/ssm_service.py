@@ -25,24 +25,38 @@ CAPABILITY_NAME = os.getenv("CAPABILITY_NAME", "call-processing")
 PARAMETER_CATEGORIES = {
     "llm": {
         "label": "Language model (Copilot)",
-        "description": "OpenAI-compatible LLM gateway (OpenAI or TokenPlus)",
+        "description": "How journeys and Copilot reach the LLM (edit in Settings → Language model)",
         "icon": "brain-ai",
         "parameters": {
-            "provider": {
-                "description": "LLM gateway (TokenPlus uses https://tokenplus.net/v1)",
+            "connection-mode": {
+                "description": "gateway = TokenPlus API; direct = vendor API key (OpenAI, Anthropic, Google)",
+                "default": "gateway",
+                "type": "select",
+                "options": ["gateway", "direct"],
+                "env_var": "LLM_CONNECTION_MODE",
+            },
+            "gateway": {
+                "description": "API gateway (TokenPlus only for now)",
                 "default": "tokenplus",
                 "type": "select",
-                "options": ["tokenplus", "openai", "custom"],
-                "env_var": "LLM_PROVIDER",
+                "options": ["tokenplus"],
+                "env_var": "LLM_GATEWAY",
+            },
+            "direct-vendor": {
+                "description": "Vendor when connection-mode is direct",
+                "default": "openai",
+                "type": "select",
+                "options": ["openai", "anthropic", "google"],
+                "env_var": "LLM_DIRECT_VENDOR",
             },
             "chat-model": {
-                "description": "Chat model id (e.g. deepseek-v4-flash on TokenPlus)",
+                "description": "Chat model id",
                 "default": "deepseek-v4-flash",
                 "type": "text",
                 "env_var": "LLM_CHAT_MODEL",
             },
             "base-url": {
-                "description": "Override base URL (OpenAI SDK: must end with /v1). Leave default for TokenPlus.",
+                "description": "Gateway base URL (TokenPlus: https://tokenplus.net/v1)",
                 "default": "https://tokenplus.net/v1",
                 "type": "text",
                 "env_var": "OPENAI_BASE_URL",
@@ -437,17 +451,33 @@ SECRETS_SCHEMA = {
         "keys": ["API_KEY"],
         "managed_by": None  # Managed directly
     },
-    "llm-provider": {
-        "label": "TokenPlus API key",
-        "description": "TokenPlus sk-… key plus optional base URL and default chat model (Settings → Language model)",
+    "llm-gateway": {
+        "label": "LLM gateway (TokenPlus)",
+        "description": "Managed in Settings → Language model",
         "keys": ["api_key", "base_url", "chat_model"],
-        "managed_by": None,
+        "managed_by": "language-model",
+        "hide_in_secrets_list": True,
     },
-    "openai": {
-        "label": "TokenPlus API key (legacy name)",
-        "description": "Same credential stored as OPENAI_API_KEY; kept for older configs. Prefer TokenPlus API key above.",
-        "keys": ["OPENAI_API_KEY", "api_key"],
-        "managed_by": None
+    "llm-direct-openai": {
+        "label": "Direct OpenAI key",
+        "description": "Managed in Settings → Language model",
+        "keys": ["api_key"],
+        "managed_by": "language-model",
+        "hide_in_secrets_list": True,
+    },
+    "llm-direct-anthropic": {
+        "label": "Direct Anthropic key",
+        "description": "Managed in Settings → Language model",
+        "keys": ["api_key"],
+        "managed_by": "language-model",
+        "hide_in_secrets_list": True,
+    },
+    "llm-direct-google": {
+        "label": "Direct Google key",
+        "description": "Managed in Settings → Language model",
+        "keys": ["api_key"],
+        "managed_by": "language-model",
+        "hide_in_secrets_list": True,
     },
     "license": {
         "label": "License Keys",
@@ -462,8 +492,8 @@ SECRETS_SCHEMA = {
         "managed_by": "webex-connector"  # Managed via Webex Connector
     },
     "anthropic": {
-        "label": "Anthropic",
-        "description": "Claude API keys (optional)",
+        "label": "Anthropic (legacy store)",
+        "description": "Prefer Settings → Language model for direct Anthropic. Optional legacy keys.",
         "keys": ["CLAUDE_API_KEY", "ANTHROPIC_API_KEY"],
         "managed_by": None
     },
@@ -767,10 +797,12 @@ class SSMService:
         # Surface TokenPlus / Copilot credentials first in the UI.
         ordered = sorted(
             SECRETS_SCHEMA.items(),
-            key=lambda item: (0 if item[0] == "llm-provider" else 1, item[0]),
+            key=lambda item: (0 if item[0] == "llm-gateway" else 1, item[0]),
         )
 
         for secret_name, secret_info in ordered:
+            if secret_info.get("hide_in_secrets_list"):
+                continue
             full_name = self._get_secret_name(secret_name)
             
             # Try to get metadata
@@ -868,9 +900,10 @@ class SSMService:
         
         secret_info = SECRETS_SCHEMA[name]
         
-        # Check if managed by another component
-        if secret_info["managed_by"]:
-            raise ValueError(f"Secret '{name}' is managed by {secret_info['managed_by']}. Please use that component to update it.")
+        # Connectors own their secrets; LLM credentials are edited in Language model but use this API.
+        managed = secret_info.get("managed_by")
+        if managed and managed not in ("language-model",):
+            raise ValueError(f"Secret '{name}' is managed by {managed}. Please use that component to update it.")
         
         full_name = self._get_secret_name(name)
         
@@ -891,31 +924,10 @@ class SSMService:
             self.secrets_loader.clear_cache()
 
             key_val = values.get("api_key") or values.get("OPENAI_API_KEY") or values.get("TOKENPLUS_API_KEY")
-            if key_val and name in ("llm-provider", "openai"):
-                os.environ["TOKENPLUS_API_KEY"] = key_val
+            if key_val and name in ("llm-gateway", "llm-provider", "llm-direct-openai"):
                 os.environ["OPENAI_API_KEY"] = key_val
-
-            # Keep legacy OpenAI secret and Model provider in sync for the same key.
-            if name == "openai" and key_val:
-                try:
-                    lp_name = self._get_secret_name("llm-provider")
-                    existing_lp = self.secrets_loader.get_secret(lp_name, parse_json=True)
-                    merged_lp = {**(existing_lp if isinstance(existing_lp, dict) else {}), "api_key": key_val}
-                    import json as _json
-                    self.secrets_loader.put_secret(lp_name, _json.dumps(merged_lp))
-                    self.secrets_loader.invalidate_secret(lp_name)
-                except Exception as exc:
-                    logger.warning(f"Could not mirror OpenAI key to llm-provider: {exc}")
-            elif name == "llm-provider" and key_val:
-                try:
-                    oa_name = self._get_secret_name("openai")
-                    existing_oa = self.secrets_loader.get_secret(oa_name, parse_json=True)
-                    merged_oa = {**(existing_oa if isinstance(existing_oa, dict) else {}), "OPENAI_API_KEY": key_val, "api_key": key_val}
-                    import json as _json
-                    self.secrets_loader.put_secret(oa_name, _json.dumps(merged_oa))
-                    self.secrets_loader.invalidate_secret(oa_name)
-                except Exception as exc:
-                    logger.warning(f"Could not mirror llm-provider key to openai: {exc}")
+            if key_val and name in ("llm-gateway", "llm-provider"):
+                os.environ["TOKENPLUS_API_KEY"] = key_val
 
             logger.info(f"Secret {full_name} updated by {user}")
         

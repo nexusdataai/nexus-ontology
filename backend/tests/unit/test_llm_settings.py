@@ -18,7 +18,7 @@ def test_normalize_strips_chat_completions_suffix():
     )
 
 
-def test_tokenplus_provider_default_base(monkeypatch):
-    monkeypatch.setenv("LLM_PROVIDER", "tokenplus")
+def test_tokenplus_gateway_default_base(monkeypatch):
+    monkeypatch.setenv("LLM_CONNECTION_MODE", "gateway")
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
     assert get_llm_base_url() == TOKENPLUS_DEFAULT_BASE
