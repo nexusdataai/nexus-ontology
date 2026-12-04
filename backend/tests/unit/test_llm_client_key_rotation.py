@@ -127,6 +127,10 @@ def test_llm_client_explicit_key_overrides_resolver(monkeypatch):
 
 def test_embedding_service_picks_up_rotated_key(monkeypatch):
     from src.services.control_plane import embedding_service as mod
+    monkeypatch.setattr(
+        "src.services.control_plane.embedding_service.get_embedding_provider",
+        lambda: "openai",
+    )
     _patch_openai(monkeypatch, mod)
     monkeypatch.setattr(mod, "_get_openai_key", lambda: None)
     svc = mod.EmbeddingService()

@@ -15,6 +15,7 @@ from loguru import logger
 from sqlalchemy import text
 
 from src.services.fdw_connection_manager import PostgreSQLConnectionManager
+from src.services.control_plane.llm_settings import get_embedding_dimensions
 
 cp_logger = logger.bind(component="control-plane")
 
@@ -32,15 +33,16 @@ class VectorStore:
         """Create pgvector extension and embeddings table if missing (local dev bootstrap)."""
         if self._schema_ready:
             return
+        dims = get_embedding_dimensions()
         statements = [
             "CREATE EXTENSION IF NOT EXISTS vector",
-            """CREATE TABLE IF NOT EXISTS control_plane_embeddings (
+            f"""CREATE TABLE IF NOT EXISTS control_plane_embeddings (
                 id SERIAL PRIMARY KEY,
                 content_type VARCHAR(50) NOT NULL,
                 source_id VARCHAR(255) NOT NULL,
                 content TEXT NOT NULL,
-                metadata JSONB DEFAULT '{}',
-                embedding vector(1536),
+                metadata JSONB DEFAULT '{{}}',
+                embedding vector({dims}),
                 created_at TIMESTAMPTZ DEFAULT NOW(),
                 updated_at TIMESTAMPTZ DEFAULT NOW(),
                 UNIQUE(content_type, source_id)
@@ -50,8 +52,41 @@ class VectorStore:
         loop = asyncio.get_event_loop()
         for stmt in statements:
             await loop.run_in_executor(None, lambda s=stmt: self._exec(text(s), {}))
+        await loop.run_in_executor(None, lambda: self._align_embedding_dimensions(dims))
         self._schema_ready = True
-        cp_logger.info("control_plane_embeddings schema ensured")
+        cp_logger.info(f"control_plane_embeddings schema ensured (vector({dims}))")
+
+    def _align_embedding_dimensions(self, dims: int) -> None:
+        """Migrate vector column width when switching OpenAI (1536) ↔ Ollama (768)."""
+        try:
+            sql = text("""
+                SELECT format_type(a.atttypid, a.atttypmod) AS coltype
+                FROM pg_attribute a
+                JOIN pg_class c ON c.oid = a.attrelid
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE c.relname = :tbl
+                  AND a.attname = 'embedding'
+                  AND NOT a.attisdropped
+                  AND n.nspname = current_schema()
+            """)
+            rows = self._query(sql, {"tbl": TABLE})
+            if not rows:
+                return
+            coltype = str(rows[0].get("coltype") or "")
+            expected = f"vector({dims})"
+            if coltype == expected:
+                return
+            cp_logger.warning(
+                f"control_plane_embeddings column {coltype} != {expected}; "
+                "truncating and altering (re-run Knowledge Processor to re-index)"
+            )
+            self._exec(text(f"TRUNCATE {TABLE}"), {})
+            self._exec(
+                text(f"ALTER TABLE {TABLE} ALTER COLUMN embedding TYPE vector({dims})"),
+                {},
+            )
+        except Exception as ex:
+            cp_logger.warning(f"Embedding dimension alignment skipped: {ex}")
 
     async def upsert(
         self,

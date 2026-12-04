@@ -47,7 +47,10 @@ class Chunker:
                         embedding_svc.embed_text(t) for t in texts
                     ]
             else:
-                embeddings = [[0.0] * 1536 for _ in texts]
+                from src.services.control_plane.llm_settings import get_embedding_dimensions
+
+                dim = get_embedding_dimensions()
+                embeddings = [[0.0] * dim for _ in texts]
 
             for doc, emb in zip(batch, embeddings):
                 results.append({

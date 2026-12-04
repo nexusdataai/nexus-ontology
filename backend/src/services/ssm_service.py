@@ -67,6 +67,25 @@ PARAMETER_CATEGORIES = {
                 "type": "text",
                 "env_var": "LLM_EMBEDDING_MODEL",
             },
+            "embedding-provider": {
+                "description": "Embedding backend: openai (cloud) or ollama (local)",
+                "default": "openai",
+                "type": "select",
+                "options": ["openai", "ollama"],
+                "env_var": "LLM_EMBEDDING_PROVIDER",
+            },
+            "embedding-dimensions": {
+                "description": "Vector width (768 for nomic-embed-text, 1536 for OpenAI small)",
+                "default": "1536",
+                "type": "text",
+                "env_var": "LLM_EMBEDDING_DIMENSIONS",
+            },
+            "ollama-base-url": {
+                "description": "Ollama API base (no /v1), e.g. http://ollama-embed-svc:11434",
+                "default": "http://127.0.0.1:11434",
+                "type": "text",
+                "env_var": "OLLAMA_BASE_URL",
+            },
         },
     },
     "server": {

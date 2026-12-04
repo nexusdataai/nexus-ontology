@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional, Set
 from loguru import logger
 
 from src.services.fdw_connection_manager import PostgreSQLConnectionManager
+from .llm_settings import get_embedding_dimensions
 from .vector_store import VectorStore
 
 cp_logger = logger.bind(component="control-plane")
@@ -237,7 +238,7 @@ class GraphStore:
 
         try:
             results = await self._vector.search(
-                query_embedding=[0.0] * 1536,
+                query_embedding=[0.0] * get_embedding_dimensions(),
                 content_type="onto_graph_index",
                 limit=1,
                 min_similarity=-1.0,

@@ -11,6 +11,8 @@ import json
 from typing import Dict, Any
 from onto_model import OntoBundle, OntoDocument
 
+from src.services.control_plane.llm_settings import get_embedding_dimensions
+
 
 class GraphLoader:
     def __init__(self, logger=None, progress_callback=None):
@@ -210,7 +212,7 @@ class GraphLoader:
                     source_id="relationship_index",
                     content=json.dumps(relationship_index),
                     metadata={"total_nodes": nodes, "total_edges": edges},
-                    embedding=[0.0] * 1536,
+                    embedding=[0.0] * get_embedding_dimensions(),
                 )
 
             try:

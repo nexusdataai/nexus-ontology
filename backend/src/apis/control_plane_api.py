@@ -16,6 +16,11 @@ from pydantic import BaseModel, Field
 from loguru import logger
 
 from .session_middleware import get_session_from_cookie
+from src.services.control_plane.llm_settings import (
+    get_embedding_dimensions,
+    get_embedding_model,
+    get_embedding_provider,
+)
 
 cp_logger = logger.bind(component="control-plane")
 
@@ -69,7 +74,6 @@ async def _ensure_init():
     global _vector_store, _embedding_service, _schema_indexer, _rag_service, _agent_executor, _conn_mgr, _graph_store, _initialized
     if _initialized:
         return
-    _initialized = True
 
     try:
         from src.services.control_plane.embedding_service import get_embedding_service
@@ -266,8 +270,13 @@ async def _ensure_init():
         _agent_executor = AgentExecutor(llm, tool_registry)
 
         cp_logger.info(f"Control plane initialized (RAG + Agent, {len(tool_registry.list_tools())} tools)")
+        _initialized = True
     except Exception as e:
         cp_logger.error(f"Control plane init failed: {e}")
+        _vector_store = None
+        _embedding_service = None
+        _graph_store = None
+        _rag_service = None
 
 
 @router.post("/search", response_model=List[SearchResult])
@@ -545,8 +554,9 @@ async def get_stats(
             "onto_integration": onto_integration,
             "graph_nodes": graph_nodes,
             "graph_edges": graph_edges,
-            "embedding_model": "text-embedding-3-small",
-            "dimensions": 1536,
+            "embedding_model": get_embedding_model(),
+            "embedding_provider": get_embedding_provider(),
+            "dimensions": get_embedding_dimensions(),
             "embedding_available": _embedding_service.available if _embedding_service else False,
             **vdl,
         }

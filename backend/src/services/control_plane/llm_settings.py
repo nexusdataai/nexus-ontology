@@ -31,6 +31,13 @@ except ImportError:
 ConnectionMode = Literal["gateway", "direct"]
 DirectVendor = Literal["openai", "anthropic", "google"]
 GatewayKind = Literal["tokenplus"]
+EmbeddingProvider = Literal["openai", "ollama"]
+
+DEFAULT_OLLAMA_EMBED_MODEL = "nomic-embed-text"
+DEFAULT_OPENAI_EMBED_MODEL = "text-embedding-3-small"
+DEFAULT_OPENAI_EMBED_DIMENSIONS = 1536
+DEFAULT_OLLAMA_EMBED_DIMENSIONS = 768
+DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434"
 
 cp_logger = logger.bind(component="control-plane")
 
@@ -369,9 +376,44 @@ def get_chat_model() -> str:
     return DEFAULT_GATEWAY_CHAT_MODEL
 
 
+def get_embedding_provider() -> EmbeddingProvider:
+    v = _env("LLM_EMBEDDING_PROVIDER") or _ssm_param("llm/embedding-provider")
+    if v:
+        low = v.strip().lower()
+        if low in ("ollama", "local"):
+            return "ollama"
+        if low == "openai":
+            return "openai"
+    return "openai"
+
+
+def get_ollama_base_url() -> str:
+    v = (
+        _env("OLLAMA_BASE_URL", "LLM_OLLAMA_BASE_URL")
+        or _ssm_param("llm/ollama-base-url")
+    )
+    return (v or DEFAULT_OLLAMA_BASE_URL).rstrip("/")
+
+
+def get_embedding_dimensions() -> int:
+    v = _env("LLM_EMBEDDING_DIMENSIONS") or _ssm_param("llm/embedding-dimensions")
+    if v:
+        try:
+            return int(v)
+        except ValueError:
+            cp_logger.warning(f"Invalid LLM_EMBEDDING_DIMENSIONS={v!r}, using default")
+    if get_embedding_provider() == "ollama":
+        return DEFAULT_OLLAMA_EMBED_DIMENSIONS
+    return DEFAULT_OPENAI_EMBED_DIMENSIONS
+
+
 def get_embedding_model() -> str:
     v = _env("LLM_EMBEDDING_MODEL", "OPENAI_EMBEDDING_MODEL") or _ssm_param("llm/embedding-model")
-    return v or "text-embedding-3-small"
+    if v:
+        return v
+    if get_embedding_provider() == "ollama":
+        return DEFAULT_OLLAMA_EMBED_MODEL
+    return DEFAULT_OPENAI_EMBED_MODEL
 
 
 def openai_client_kwargs() -> Dict[str, Any]:

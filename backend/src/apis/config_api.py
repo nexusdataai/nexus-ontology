@@ -520,11 +520,14 @@ async def get_llm_config(_: bool = Depends(require_admin)):
             get_connection_mode,
             get_direct_chat_models,
             get_direct_vendor,
+            get_embedding_dimensions,
             get_embedding_model,
+            get_embedding_provider,
             get_gateway_kind,
             get_llm_api_key,
             get_llm_base_url,
             get_llm_provider,
+            get_ollama_base_url,
         )
 
         mode = get_connection_mode()
@@ -536,6 +539,9 @@ async def get_llm_config(_: bool = Depends(require_admin)):
             "chat_model": get_chat_model(),
             "direct_chat_models": get_direct_chat_models(),
             "embedding_model": get_embedding_model(),
+            "embedding_provider": get_embedding_provider(),
+            "embedding_dimensions": get_embedding_dimensions(),
+            "ollama_base_url": get_ollama_base_url(),
             "base_url": get_llm_base_url(),
             "api_key_configured": bool(get_llm_api_key()),
             "direct_keys_configured": {
