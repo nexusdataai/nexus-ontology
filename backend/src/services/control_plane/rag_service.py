@@ -150,6 +150,12 @@ class RAGService:
         hs_key = f"{query.strip().lower()}|{content_type}|{limit}|{graph_hops}"
         cached = await get_cached("rag_hs", hs_key)
         if cached:
+            if isinstance(cached, dict):
+                out = dict(cached)
+                meta = dict(out.get("_meta") or {})
+                meta.update({"cache_hit": True, "layer": "rag_hs"})
+                out["_meta"] = meta
+                return out
             return cached
 
         t0 = _time.monotonic()
@@ -265,6 +271,7 @@ class RAGService:
             "graph_hits": len(graph_results),
             "by_category": by_category,
             "pipeline_phases": [vector_phase, graph_phase],
+            "_meta": {"cache_hit": False, "layer": "rag_hs"},
         }
         await set_cached("rag_hs", hs_key, hs_result, ttl_s=600)
         return hs_result

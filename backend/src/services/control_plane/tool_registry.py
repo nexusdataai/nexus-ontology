@@ -325,10 +325,12 @@ class ToolRegistry:
             cached = await get_cached("tool", cache_key)
             if cached is not None:
                 cp_logger.debug(f"Tool cache hit: {name}")
-                # Cached value is the plain-dict shape produced by the
-                # legacy execute(...) path. Re-wrap into the primary
-                # relationship so the new entry point stays consistent.
-                return [RelationshipResult(relationship=tool.primary_relationship().name, data=cached)]
+                payload = dict(cached) if isinstance(cached, dict) else cached
+                if isinstance(payload, dict):
+                    meta = dict(payload.get("_meta") or {})
+                    meta.update({"cache_hit": True, "layer": "tool"})
+                    payload["_meta"] = meta
+                return [RelationshipResult(relationship=tool.primary_relationship().name, data=payload)]
 
         # Phase-2: if the tool's ``execute`` callable declares a
         # ``log`` keyword, inject a ToolLogger bound to the active
@@ -360,9 +362,12 @@ class ToolRegistry:
             results = self._normalise_to_results(tool, raw)
 
         if cache_key is not None and results and "error" not in results[0].data:
-            # Cache only the primary-channel payload so the cache shape
-            # stays compatible with the legacy execute(...) return.
-            await set_cached("tool", cache_key, results[0].data, ttl_s=120)
+            raw_data = results[0].data
+            if isinstance(raw_data, dict):
+                to_store = {**raw_data, "_meta": {"cache_hit": False, "layer": "tool"}}
+            else:
+                to_store = raw_data
+            await set_cached("tool", cache_key, to_store, ttl_s=120)
 
         return results
 

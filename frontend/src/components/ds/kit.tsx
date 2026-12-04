@@ -325,14 +325,21 @@ interface DetailSheetProps {
   footer?: React.ReactNode;
   /** Wider sheet for tables or code (default 520px). */
   wide?: boolean;
+  /** Near full-width trace / diagnostics (up to ~94vw). */
+  xl?: boolean;
   children: React.ReactNode;
 }
 
 /** Right-hand sheet for inspecting one item without leaving the list. */
-export function DetailSheet({ open, onOpenChange, title, description, meta, footer, wide, children }: DetailSheetProps) {
+export function DetailSheet({ open, onOpenChange, title, description, meta, footer, wide, xl, children }: DetailSheetProps) {
+  const widthClass = xl
+    ? 'sm:max-w-[min(1120px,94vw)]'
+    : wide
+      ? 'sm:max-w-[760px]'
+      : 'sm:max-w-[520px]';
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side="right" className={cn('flex w-full flex-col gap-0 p-0', wide ? 'sm:max-w-[760px]' : 'sm:max-w-[520px]')}>
+      <SheetContent side="right" className={cn('flex w-full flex-col gap-0 p-0', widthClass)}>
         <div className="border-b border-border px-5 pb-4 pt-5 pr-12">
           <SheetTitle className="text-lg font-medium leading-6">{title}</SheetTitle>
           <SheetDescription className={cn('mt-1 text-sm text-muted-foreground', !description && 'sr-only')}>{description || 'Details'}</SheetDescription>

@@ -311,6 +311,7 @@ export default function KnowledgeGraphView() {
   const [vdlLoading, setVdlLoading] = useState(false);
   const [previewData, setPreviewData] = useState<VirtualQueryResponse | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
 
   const [mode, setMode] = useState<LayoutMode>('network');
   const modeRef = useRef<LayoutMode>('network');
@@ -370,6 +371,7 @@ export default function KnowledgeGraphView() {
       setEntityDetail(null);
       setEntityMappingRules([]);
       setPreviewData(null);
+      setPreviewError(null);
       setTraceTo(null);
       return;
     }
@@ -377,22 +379,24 @@ export default function KnowledgeGraphView() {
     apiClient.get(`/api/v1/control-plane/entities/${encodeURIComponent(selectedNode.id)}`)
       .then(setEntityDetail).catch(() => setEntityDetail(null));
 
-    setPreviewData(null);
-    setPreviewLoading(true);
-    virtualQueryService.previewEntity(selectedNode.id, PREVIEW_ROWS)
-      .then(setPreviewData)
-      .catch(() => setPreviewData(null))
-      .finally(() => setPreviewLoading(false));
-  }, [selectedNode?.id]);
-
-  useEffect(() => {
-    if (!selectedNode || rightTab !== 'vdl') return;
     setVdlLoading(true);
     mappingRuleService.list(selectedNode.id)
       .then(setEntityMappingRules)
       .catch(() => setEntityMappingRules([]))
       .finally(() => setVdlLoading(false));
-  }, [selectedNode?.id, rightTab]);
+
+    setPreviewData(null);
+    setPreviewError(null);
+    setPreviewLoading(true);
+    virtualQueryService.previewEntity(selectedNode.id, PREVIEW_ROWS)
+      .then(setPreviewData)
+      .catch((err: unknown) => {
+        setPreviewData(null);
+        const msg = err instanceof Error ? err.message : 'Preview query failed';
+        setPreviewError(msg);
+      })
+      .finally(() => setPreviewLoading(false));
+  }, [selectedNode?.id]);
 
   const handlePreviewData = async () => {
     if (!selectedNode) return;
@@ -400,8 +404,11 @@ export default function KnowledgeGraphView() {
     try {
       const data = await virtualQueryService.previewEntity(selectedNode.id, PREVIEW_ROWS);
       setPreviewData(data);
-    } catch { setPreviewData(null); }
-    finally { setPreviewLoading(false); }
+      setPreviewError(null);
+    } catch (err: unknown) {
+      setPreviewData(null);
+      setPreviewError(err instanceof Error ? err.message : 'Preview query failed');
+    } finally { setPreviewLoading(false); }
   };
 
   /* -------------------------------------------------------- derived data */
@@ -734,6 +741,7 @@ export default function KnowledgeGraphView() {
       rulesLoading={vdlLoading}
       preview={previewData}
       previewLoading={previewLoading}
+      previewError={previewError}
       onRefreshPreview={handlePreviewData}
       onSelect={selectById}
       onFocus={() => focusOn(selectedNode.id)}
@@ -1054,6 +1062,7 @@ interface InspectorProps {
   rulesLoading: boolean;
   preview: VirtualQueryResponse | null;
   previewLoading: boolean;
+  previewError: string | null;
   onRefreshPreview: () => void;
   onSelect: (id: string) => void;
   onFocus: () => void;
@@ -1063,7 +1072,7 @@ interface InspectorProps {
   path: string[] | null;
 }
 
-function Inspector({ node, detail, edges, allNodes, tab, onTab, rules, rulesLoading, preview, previewLoading, onRefreshPreview, onSelect, onFocus, onOpenEntity, traceTo, onTrace }: InspectorProps) {
+function Inspector({ node, detail, edges, allNodes, tab, onTab, rules, rulesLoading, preview, previewLoading, previewError, onRefreshPreview, onSelect, onFocus, onOpenEntity, traceTo, onTrace }: InspectorProps) {
   const known = useMemo(() => new Set(allNodes.map(n => n.id)), [allNodes]);
   const outgoing = edges.filter(e => e.s === node.id);
   const incoming = edges.filter(e => e.t === node.id);
@@ -1220,7 +1229,24 @@ function Inspector({ node, detail, edges, allNodes, tab, onTab, rules, rulesLoad
           {previewLoading ? (
             <div className="space-y-2">{[0, 1, 2, 3].map(i => <Skeleton key={i} className="h-7 w-full" />)}</div>
           ) : rows.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-border p-4 text-sm text-muted-foreground"><p className="font-medium text-foreground">No data to show</p><p className="mt-1">This entity is not mapped to a source yet, or its source returned no rows. Check its mapping in the Data layer tab.</p></div>
+            <div className="rounded-lg border border-dashed border-border p-4 text-sm text-muted-foreground">
+              <p className="font-medium text-foreground">No data to show</p>
+              {previewError ? (
+                <p className="mt-1">The preview query failed: {previewError}. Open Diagnostics → Virtual data to probe this entity.</p>
+              ) : rulesLoading ? (
+                <p className="mt-1">Checking mapping rules…</p>
+              ) : !activeRule ? (
+                <p className="mt-1">No active mapping rule yet. Create one under Data Plane → Mapping rules, or wait for canonical auto-mapping on API startup.</p>
+              ) : (
+                <p className="mt-1">
+                  Mapping points to {activeRule.sourceSchema ? `${activeRule.sourceSchema}.` : ''}{activeRule.sourceTable} on {systemName(activeRule.sourceSystem)}, but the source returned zero rows.
+                  {['sfdc', 'oracle', 'sap'].includes(resolveSystem(activeRule.sourceSystem).key)
+                    ? ' Reload the enterprise simulator (SFDC / Oracle / SAP seed) if Redis row cache is empty.'
+                    : ' Result-style entities (KPI snapshots, journey outputs) appear after you run the matching solution journey.'}
+                  {' '}See the Data layer tab for mapping details.
+                </p>
+              )}
+            </div>
           ) : (
             <div className="scroll-thin max-h-[52vh] overflow-auto rounded-lg border border-border">
               <table className="w-full border-collapse text-sm">

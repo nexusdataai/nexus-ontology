@@ -104,20 +104,24 @@ async def _trigger_hydration(
         return False
     has_bucket = bool(item.get("bucket"))
     action = "load" if has_bucket else "seed"
-    path = f"{base}{prefix}/{action}"
-    try:
-        r = await client.post(path, timeout=60.0)
-        r.raise_for_status()
-        hydrate_logger.info(
-            "Triggered simulator {} ({}) reason={}",
-            service,
-            action,
-            reason,
-        )
-        return True
-    except Exception as exc:
-        hydrate_logger.warning("simulator hydrate POST failed {}: {}", service, exc)
-        return False
+    paths = [f"{base}{prefix}/{action}"]
+    # Older simulator builds expose reset (load-or-seed) but not seed on SFDC/Oracle/SAP.
+    if action == "seed":
+        paths.append(f"{base}{prefix}/reset")
+    for path in paths:
+        try:
+            r = await client.post(path, timeout=60.0)
+            r.raise_for_status()
+            hydrate_logger.info(
+                "Triggered simulator {} via {} reason={}",
+                service,
+                path.rsplit("/", 1)[-1],
+                reason,
+            )
+            return True
+        except Exception as exc:
+            hydrate_logger.warning("simulator hydrate POST failed {}: {}", path, exc)
+    return False
 
 
 async def ensure_simulators_hydrated(

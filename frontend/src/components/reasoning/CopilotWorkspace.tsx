@@ -63,6 +63,18 @@ interface AgentStep {
   retrieval_details?: RetrievalDetails;
 }
 
+interface TraceSummary {
+  trace_id: string;
+  total_ms: number;
+  llm_ms: number;
+  tool_ms: number;
+  other_ms: number;
+  step_count: number;
+  tool_call_count: number;
+  model?: string | null;
+  cache: { agent: string; rag_hs_hits?: number; tool_hits?: number };
+}
+
 interface AgentResponse {
   answer: string;
   intent: string;
@@ -72,6 +84,9 @@ interface AgentResponse {
   total_tokens: number;
   policy_violations: string[];
   note?: string;
+  trace_summary?: TraceSummary;
+  trace?: { spans?: { kind: string; step?: number; name: string; duration_ms: number }[] };
+  _cached?: boolean;
 }
 
 interface StreamEvent {
@@ -85,7 +100,12 @@ interface StreamEvent {
   duration_ms?: number;
   preview?: string;
   reason?: string;
-  data?: AgentResponse;
+  model?: string;
+  label?: string;
+  usage?: { total_tokens?: number };
+  data?: AgentResponse | TraceSummary;
+  trace?: AgentResponse['trace'];
+  cache_hit?: boolean;
 }
 
 interface Message {
@@ -134,11 +154,93 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 
 function traceTotals(data: AgentResponse) {
   const steps = data.steps || [];
+  const ts = data.trace_summary;
+  const toolOnlyMs = steps.reduce((sum, s) => sum + (s.duration_ms || 0), 0);
   return {
-    tools: steps.filter(s => s.tool && !s.blocked).length,
+    tools: ts?.tool_call_count ?? steps.filter(s => s.tool && !s.blocked).length,
     blocked: steps.filter(s => s.blocked).length,
-    ms: steps.reduce((sum, s) => sum + (s.duration_ms || 0), 0),
+    ms: ts?.total_ms ?? toolOnlyMs,
+    llmMs: ts?.llm_ms,
+    toolMs: ts?.tool_ms ?? toolOnlyMs,
+    cached: ts?.cache?.agent === 'hit' || !!data._cached,
+    model: ts?.model,
+    ragCacheHits: ts?.cache?.rag_hs_hits ?? 0,
+    toolCacheHits: ts?.cache?.tool_hits ?? 0,
   };
+}
+
+type LiveReActStep = {
+  step: number;
+  maxSteps: number;
+  status: 'active' | 'done';
+  llmRunning: boolean;
+  llmMs?: number;
+  model?: string;
+  tools: { tool: string; state: 'running' | 'done' | 'blocked'; ms?: number; reason?: string }[];
+};
+
+/** ReAct rounds + LLM + tools from the live SSE stream. */
+function buildLiveReActSteps(events: StreamEvent[]): LiveReActStep[] {
+  const byStep = new Map<number, LiveReActStep>();
+  let maxSteps = 8;
+
+  const ensure = (step: number) => {
+    if (!byStep.has(step)) {
+      byStep.set(step, { step, maxSteps, status: 'active', llmRunning: false, tools: [] });
+    }
+    return byStep.get(step)!;
+  };
+
+  let lastStep = 0;
+  const stepOf = (e: StreamEvent) => (e.step != null ? e.step : lastStep || 1);
+
+  for (const e of events) {
+    if (e.type === 'step_start' && e.step != null) {
+      lastStep = e.step;
+      maxSteps = e.max_steps ?? maxSteps;
+      for (const s of byStep.values()) {
+        if (s.step < e.step && s.status === 'active') s.status = 'done';
+      }
+      const cur = ensure(e.step);
+      cur.maxSteps = maxSteps;
+      cur.status = 'active';
+    }
+    if (e.type === 'llm_start') {
+      const n = stepOf(e);
+      lastStep = n;
+      const cur = ensure(n);
+      cur.llmRunning = true;
+      if (e.model) cur.model = e.model;
+    }
+    if (e.type === 'llm_end') {
+      const n = stepOf(e);
+      const cur = ensure(n);
+      cur.llmRunning = false;
+      cur.llmMs = e.duration_ms;
+    }
+    if (e.type === 'tool_call' && e.tool) {
+      const n = stepOf(e);
+      lastStep = n;
+      ensure(n).tools.push({ tool: e.tool, state: 'running' });
+    }
+    if ((e.type === 'tool_result' || e.type === 'tool_blocked') && e.tool) {
+      const n = stepOf(e);
+      const cur = ensure(n);
+      const open = [...cur.tools].reverse().find(t => t.tool === e.tool && t.state === 'running');
+      if (open) {
+        if (e.type === 'tool_result') Object.assign(open, { state: 'done' as const, ms: e.duration_ms });
+        else Object.assign(open, { state: 'blocked' as const, reason: e.reason });
+      } else {
+        cur.tools.push({
+          tool: e.tool,
+          state: e.type === 'tool_result' ? 'done' : 'blocked',
+          ms: e.duration_ms,
+          reason: e.reason,
+        });
+      }
+    }
+  }
+  return [...byStep.values()].sort((a, b) => a.step - b.step);
 }
 
 /** One row per tool the agent has called so far, built from the live events. */
@@ -162,7 +264,9 @@ function liveStatus(events: StreamEvent[]): string {
   if (!last) return 'Connecting';
   if (last.type === 'status') return last.message || 'Working';
   if (last.type === 'intent') return `Intent: ${words(last.intent)}`;
-  if (last.type === 'step_start') return `Reasoning, step ${last.step} of ${last.max_steps}`;
+  if (last.type === 'step_start') return `Reasoning round ${last.step} (up to ${last.max_steps} rounds)`;
+  if (last.type === 'llm_start') return last.model ? `Model thinking (${last.model})` : 'Model thinking';
+  if (last.type === 'llm_end') return `Model responded in ${seconds(last.duration_ms)}`;
   if (last.type === 'tool_call') return `Running ${last.tool}`;
   if (last.type === 'tool_result') return `Reading the result of ${last.tool}`;
   if (last.type === 'tool_blocked') return `A policy blocked ${last.tool}`;
@@ -238,36 +342,89 @@ function TypingDots() {
 
 /* -------------------------------------------------------------- live trace */
 
+function TimeBreakdown({ summary, cached }: { summary: TraceSummary; cached?: boolean }) {
+  const llmPct = summary.total_ms > 0 ? Math.round((summary.llm_ms / summary.total_ms) * 100) : 0;
+  const toolPct = summary.total_ms > 0 ? Math.round((summary.tool_ms / summary.total_ms) * 100) : 0;
+  return (
+    <div className="mt-3 rounded-lg border border-border bg-surface-2/40 px-3 py-2.5 text-xs text-muted-foreground">
+      <p className="font-medium text-foreground">Time breakdown</p>
+      <div className="mt-2 grid gap-1.5 sm:grid-cols-3">
+        <span>Total <span className="num text-foreground">{seconds(summary.total_ms)}</span></span>
+        <span>LLM <span className="num text-foreground">{seconds(summary.llm_ms)}</span> ({llmPct}%)</span>
+        <span>Tools <span className="num text-foreground">{seconds(summary.tool_ms)}</span> ({toolPct}%)</span>
+      </div>
+      {summary.model && <p className="mt-1.5">Model: <span className="font-mono text-foreground">{summary.model}</span></p>}
+      {cached && <p className="mt-1.5 text-success">Served from answer cache</p>}
+      {(summary.cache.rag_hs_hits || 0) > 0 && (
+        <p className="mt-0.5">Retrieval cache hits: <span className="num">{summary.cache.rag_hs_hits}</span></p>
+      )}
+      {(summary.cache.tool_hits || 0) > 0 && (
+        <p className="mt-0.5">Tool cache hits: <span className="num">{summary.cache.tool_hits}</span></p>
+      )}
+    </div>
+  );
+}
+
+function ReActStepList({ steps, maxHeight }: { steps: LiveReActStep[]; maxHeight?: string }) {
+  if (!steps.length) return null;
+  return (
+    <ol
+      className={cn('mt-3 space-y-3 border-l border-border pl-3.5', maxHeight && 'overflow-y-auto')}
+      style={maxHeight ? { maxHeight } : undefined}
+    >
+      {steps.map(s => (
+        <li key={s.step} className="animate-fade-up text-sm">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span className={cn(
+              'num flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-xs font-medium',
+              s.status === 'active' ? 'border-primary bg-primary/10 text-primary dark:border-brand-hi dark:text-brand-hi' : 'border-border bg-surface-2 text-muted-foreground',
+            )}>
+              {s.step}
+            </span>
+            <span className="font-medium text-foreground">Reasoning round {s.step}</span>
+            {s.llmRunning && <span className="text-xs text-muted-foreground">Model thinking{s.model ? ` (${s.model})` : '…'}</span>}
+            {s.llmMs != null && !s.llmRunning && (
+              <span className="num ml-auto text-xs text-muted-foreground">LLM {seconds(s.llmMs)}</span>
+            )}
+          </div>
+          {s.tools.length > 0 && (
+            <ul className="mt-1.5 space-y-1 pl-8">
+              {s.tools.map((c, i) => (
+                <li key={`${c.tool}-${i}`} className="flex items-center gap-2 text-xs">
+                  {c.state === 'running'
+                    ? <span className="dot-live shrink-0 text-primary dark:text-brand-hi" aria-hidden="true" />
+                    : <span className={cn('h-1.5 w-1.5 shrink-0 rounded-full', c.state === 'blocked' ? 'bg-warning' : 'bg-success')} />}
+                  <span className="min-w-0 truncate font-mono text-foreground">{c.tool}</span>
+                  <span className="num ml-auto shrink-0 text-muted-foreground">
+                    {c.state === 'running' ? 'Running' : c.state === 'blocked' ? 'Blocked' : seconds(c.ms) || 'Done'}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 function LiveTrace({ events }: { events: StreamEvent[] }) {
-  const calls = liveCalls(events);
-  const maxSteps = events.find(e => e.max_steps)?.max_steps || 10;
-  const currentStep = events.filter(e => e.type === 'step_start').length;
+  const reactSteps = buildLiveReActSteps(events);
+  const maxSteps = events.find(e => e.max_steps)?.max_steps || 8;
+  const active = reactSteps.find(s => s.status === 'active');
   const status = liveStatus(events);
   return (
     <div aria-live="polite">
       <div className="flex min-h-7 items-center gap-2.5 text-sm text-muted-foreground">
         <TypingDots />
         <span key={status} className="min-w-0 animate-fade-in truncate">{status}</span>
-        {currentStep > 0 && <span className="num ml-auto shrink-0 text-xs text-subtle-foreground">Step {currentStep} of {maxSteps}</span>}
+        {active && (
+          <span className="num ml-auto shrink-0 text-xs text-subtle-foreground">
+            Round {active.step} · up to {maxSteps}
+          </span>
+        )}
       </div>
-      {calls.length > 0 && (
-        <ol className="mt-2 border-l border-border pl-3.5">
-          {calls.map((c, i) => (
-            <li key={i} className="animate-fade-up py-1 text-sm">
-              <div className="flex items-center gap-2.5">
-                {c.state === 'running'
-                  ? <span className="dot-live shrink-0 text-primary dark:text-brand-hi" aria-hidden="true" />
-                  : <span className={cn('h-2 w-2 shrink-0 rounded-full', c.state === 'blocked' ? 'bg-warning' : 'bg-success')} aria-hidden="true" />}
-                <span className="min-w-0 truncate font-mono text-xs text-foreground">{c.tool}</span>
-                <span className="num ml-auto shrink-0 text-xs text-muted-foreground">
-                  {c.state === 'running' ? 'Running' : c.state === 'blocked' ? 'Blocked by policy' : seconds(c.ms) || 'Done'}
-                </span>
-              </div>
-              {c.state === 'blocked' && c.reason && <p className="mt-0.5 pl-[18px] text-xs text-muted-foreground">{c.reason}</p>}
-            </li>
-          ))}
-        </ol>
-      )}
+      <ReActStepList steps={reactSteps} maxHeight="min(42vh, 360px)" />
     </div>
   );
 }
@@ -413,7 +570,10 @@ function TraceStep({ s }: { s: AgentStep }) {
 function streamDetail(e: StreamEvent): string {
   if (e.type === 'status') return e.message || '';
   if (e.type === 'intent') return `Intent is ${words(e.intent)}`;
-  if (e.type === 'step_start') return `Step ${e.step} of ${e.max_steps}`;
+  if (e.type === 'step_start') return `Round ${e.step} (up to ${e.max_steps} rounds)`;
+  if (e.type === 'llm_start') return `Round ${e.step}: model ${e.model || '…'}${e.label ? ` · ${e.label}` : ''}`;
+  if (e.type === 'llm_end') return `Round ${e.step}: responded in ${seconds(e.duration_ms)}`;
+  if (e.type === 'trace_summary') return 'Run timing summary';
   if (e.type === 'tool_call') return `${e.tool}(${e.args ? JSON.stringify(e.args).slice(0, 80) : ''})`;
   if (e.type === 'tool_result') return `${e.tool}${e.duration_ms != null ? `, ${seconds(e.duration_ms)}` : ''}`;
   if (e.type === 'tool_blocked') return `${e.tool} blocked: ${e.reason}`;
@@ -442,23 +602,27 @@ function StreamLog({ events }: { events: StreamEvent[] }) {
 }
 
 function TraceSheet({ message, onClose }: { message: Message | null; onClose: () => void }) {
-  const [tab, setTab] = useState<'steps' | 'stream'>('steps');
+  const [tab, setTab] = useState<'steps' | 'timeline' | 'stream'>('steps');
   const data = message?.agentData;
+  const streamEvents = message?.streamEvents || [];
+  const liveSteps = useMemo(() => buildLiveReActSteps(streamEvents), [streamEvents]);
   useEffect(() => { setTab('steps'); }, [message?.id]);
   const totals = data ? traceTotals(data) : null;
-  const streamCount = message?.streamEvents?.length || 0;
+  const streamCount = streamEvents.length;
   return (
     <DetailSheet
-      open={!!data}
+      open={!!message && (!!data || streamCount > 0)}
       onOpenChange={(o) => { if (!o) onClose(); }}
-      wide
+      xl
       title="Reasoning trace"
-      description={data && totals ? `${plural(data.steps.length, 'step')}, ${plural(totals.tools, 'tool call')}${totals.blocked ? `, ${totals.blocked} blocked by policy` : ''}, ${data.total_tokens.toLocaleString()} tokens` : undefined}
+      description={data && totals ? `${plural(data.steps.length, 'step')}, ${plural(totals.tools, 'tool call')}${totals.blocked ? `, ${totals.blocked} blocked by policy` : ''}, ${data.total_tokens.toLocaleString()} tokens` : 'Live stream events from this run'}
     >
+      {data?.trace_summary && <TimeBreakdown summary={data.trace_summary} cached={totals?.cached} />}
       {data && (
-        <Tabs value={tab} onValueChange={(v) => setTab(v as 'steps' | 'stream')}>
+        <Tabs value={tab} onValueChange={(v) => setTab(v as 'steps' | 'timeline' | 'stream')}>
           <TabsList variant="line" className="-mt-2 mb-5">
             <TabsTrigger value="steps">Steps <span className="num text-xs font-normal text-muted-foreground">{data.steps.length}</span></TabsTrigger>
+            <TabsTrigger value="timeline" disabled={liveSteps.length === 0}>Timeline <span className="num text-xs font-normal text-muted-foreground">{liveSteps.length}</span></TabsTrigger>
             <TabsTrigger value="stream" disabled={streamCount === 0}>Stream events <span className="num text-xs font-normal text-muted-foreground">{streamCount}</span></TabsTrigger>
           </TabsList>
           <TabsContent value="steps" className="mt-0">
@@ -470,10 +634,26 @@ function TraceSheet({ message, onClose }: { message: Message | null; onClose: ()
               ]} />
             </div>
           </TabsContent>
+          <TabsContent value="timeline" className="mt-0">
+            <p className="mb-3 text-sm text-muted-foreground">Each round is one model call; tools run inside that round when the model requests them.</p>
+            <ReActStepList steps={liveSteps} />
+          </TabsContent>
           <TabsContent value="stream" className="mt-0">
-            <StreamLog events={message?.streamEvents || []} />
+            <StreamLog events={streamEvents} />
           </TabsContent>
         </Tabs>
+      )}
+      {!data && streamCount > 0 && (
+        <div className="mt-4">
+          {liveSteps.length > 0 && (
+            <>
+              <p className="mb-3 text-sm text-muted-foreground">Run in progress — rounds update as events arrive.</p>
+              <ReActStepList steps={liveSteps} />
+            </>
+          )}
+          <SubHeading className="mt-6">Stream events</SubHeading>
+          <StreamLog events={streamEvents} />
+        </div>
       )}
     </DetailSheet>
   );
@@ -529,9 +709,13 @@ function AnswerFooter({ msg, selected, onSelect, onOpenTrace }: { msg: Message; 
           >
             <Icon name="route" className="h-3.5 w-3.5" />
             <span>
-              Used {plural(totals.tools, 'tool')}
+              {totals.cached ? 'Cached answer' : `Used ${plural(totals.tools, 'tool')}`}
               {totals.blocked > 0 && <span className="text-warning">, {totals.blocked} blocked</span>}
-              <span className="num"> · {seconds(totals.ms)} · {data.total_tokens.toLocaleString()} tokens</span>
+              <span className="num">
+                {' · '}{seconds(totals.ms)}
+                {totals.llmMs != null && <> · LLM {seconds(totals.llmMs)}</>}
+                {' · '}{data.total_tokens.toLocaleString()} tokens
+              </span>
             </span>
             <Icon name="chevron-down" className={cn('h-3 w-3 transition-transform duration-200', open && 'rotate-180')} />
           </button>
@@ -548,6 +732,7 @@ function AnswerFooter({ msg, selected, onSelect, onOpenTrace }: { msg: Message; 
 
       {open && data && (
         <div className="mt-3 rounded-xl border border-border bg-card p-4">
+          {data.trace_summary && <TimeBreakdown summary={data.trace_summary} cached={totals?.cached} />}
           <Timeline items={items} />
           <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-xs text-muted-foreground">
             <span>Intent: {words(data.intent)}</span>
@@ -581,16 +766,61 @@ function RailList({ title, items, withLogo }: { title: string; items: RetrievalI
   );
 }
 
-function AnswerRail({ message, onOpenTrace }: { message: Message | null; onOpenTrace: () => void }) {
+function AnswerRail({
+  message,
+  wide,
+  onToggleWide,
+  onOpenTrace,
+}: {
+  message: Message | null;
+  wide: boolean;
+  onToggleWide: () => void;
+  onOpenTrace: () => void;
+}) {
   const data = message?.agentData;
   const used = useMemo(() => (data ? usedBy(data) : null), [data]);
   const totals = data ? traceTotals(data) : null;
+  const liveSteps = useMemo(() => buildLiveReActSteps(message?.streamEvents || []), [message?.streamEvents]);
+  const liveCallsList = useMemo(() => liveCalls(message?.streamEvents || []), [message?.streamEvents]);
+  const loading = message?.loading;
   return (
     <aside className="scroll-thin hidden min-h-0 overflow-y-auto border-l border-border bg-sidebar/40 px-5 pb-24 pt-5 xl:block" aria-label="What this answer used">
-      <h2 className="text-md font-medium text-foreground">This answer used</h2>
-      {!data || !used || !totals ? (
+      <div className="flex items-start justify-between gap-2">
+        <h2 className="text-md font-medium text-foreground">This answer used</h2>
+        <button
+          type="button"
+          onClick={onToggleWide}
+          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          aria-label={wide ? 'Use a narrower panel' : 'Use a wider panel'}
+          title={wide ? 'Narrow panel' : 'Widen panel'}
+        >
+          <Icon name={wide ? 'chevron-left' : 'expand'} className="h-4 w-4" />
+        </button>
+      </div>
+      {loading ? (
+        <div className="mt-3">
+          <p className="text-sm text-muted-foreground">{liveStatus(message?.streamEvents || [])}</p>
+          <ReActStepList steps={liveSteps} />
+          {liveCallsList.length > 0 && !liveSteps.some(s => s.tools.length > 0) && (
+            <ul className="mt-4 divide-y divide-border">
+              {liveCallsList.map((c, i) => (
+                <li key={i} className="flex items-center gap-2 py-2 text-xs">
+                  <span className={cn('h-1.5 w-1.5 shrink-0 rounded-full', c.state === 'running' ? 'bg-primary' : c.state === 'blocked' ? 'bg-warning' : 'bg-success')} />
+                  <span className="min-w-0 truncate font-mono">{c.tool}</span>
+                  <span className="num ml-auto text-muted-foreground">{c.state === 'running' ? 'Running' : seconds(c.ms) || 'Done'}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {liveSteps.length > 0 && (
+            <Button variant="outline" size="sm" className="mt-5 w-full" onClick={onOpenTrace}>
+              Open live trace
+            </Button>
+          )}
+        </div>
+      ) : !data || !used || !totals ? (
         <p className="mt-2 text-sm text-muted-foreground">
-          {message?.loading ? 'The agent is still working. Tools, entities and policies appear here when the answer arrives.' : 'The tools, entities and policies behind an answer appear here.'}
+          The tools, entities and policies behind an answer appear here.
         </p>
       ) : (
         <div key={message!.id}>
@@ -643,7 +873,7 @@ function AnswerRail({ message, onOpenTrace }: { message: Message | null; onOpenT
             ]} />
           </section>
 
-          <Button variant="outline" size="sm" className="mt-5 w-full" onClick={onOpenTrace}>
+          <Button size="sm" className="mt-5 w-full" onClick={onOpenTrace}>
             Open full trace
           </Button>
         </div>
@@ -666,6 +896,13 @@ export default function CopilotWorkspace() {
   const [revealId, setRevealId] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [traceId, setTraceId] = useState<string | null>(null);
+  const [railWide, setRailWide] = useState(() => {
+    try { return localStorage.getItem('copilot-rail-wide') === '1'; } catch { return false; }
+  });
+
+  useEffect(() => {
+    try { localStorage.setItem('copilot-rail-wide', railWide ? '1' : '0'); } catch { /* ignore */ }
+  }, [railWide]);
 
   const toBottom = (smooth = true) => {
     const el = scrollRef.current;
@@ -704,7 +941,7 @@ export default function CopilotWorkspace() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
         credentials: 'include',
-        body: JSON.stringify({ question, max_steps: 10 }),
+        body: JSON.stringify({ question, max_steps: 8 }),
         signal: ctrl.signal,
       });
 
@@ -773,7 +1010,10 @@ export default function CopilotWorkspace() {
   const traceMessage = messages.find(m => m.id === traceId) || null;
 
   return (
-    <div className={cn('grid h-pane', hasChat && 'xl:grid-cols-[minmax(0,1fr)_320px]')}>
+    <div className={cn(
+      'grid h-pane',
+      hasChat && (railWide ? 'xl:grid-cols-[minmax(0,1fr)_min(560px,42vw)]' : 'xl:grid-cols-[minmax(0,1fr)_400px]'),
+    )}>
       <div className="flex min-h-0 min-w-0 flex-col">
         {hasChat && (
           <div className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-border px-4 sm:px-6">
@@ -902,7 +1142,14 @@ export default function CopilotWorkspace() {
         </div>
       </div>
 
-      {hasChat && <AnswerRail message={selected} onOpenTrace={() => selected && setTraceId(selected.id)} />}
+      {hasChat && (
+        <AnswerRail
+          message={selected}
+          wide={railWide}
+          onToggleWide={() => setRailWide(w => !w)}
+          onOpenTrace={() => selected && setTraceId(selected.id)}
+        />
+      )}
 
       <TraceSheet message={traceMessage} onClose={() => setTraceId(null)} />
     </div>
